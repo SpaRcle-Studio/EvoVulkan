@@ -61,6 +61,10 @@ namespace EvoVulkan::Complexes {
                 const std::vector<VkVertexInputBindingDescription>& binding,
                 const std::vector<VkVertexInputAttributeDescription>& attribute);
 
+        /// Вызывать до Compile: используется при каждом пересоздании пайплайна. Действует на первое вложение,
+        /// остальные смешиваются SRC_ALPHA / ONE_MINUS_SRC_ALPHA (нужна возможность independentBlend)
+        void SetBlendFactors(VkBlendFactor srcColor, VkBlendFactor dstColor, VkBlendFactor srcAlpha, VkBlendFactor dstAlpha);
+
         bool Compile(
                 VkPolygonMode polygonMode,
                 VkCullModeFlags cullMode,
@@ -114,6 +118,10 @@ namespace EvoVulkan::Complexes {
         VkPipelineLayout                              m_pipelineLayout      = VK_NULL_HANDLE;
 
         VkBool32                                      m_blendEnable         = VK_FALSE;
+        VkBlendFactor                                 m_srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        VkBlendFactor                                 m_dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        VkBlendFactor                                 m_srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        VkBlendFactor                                 m_dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 
         std::vector<VkPipelineShaderStageCreateInfo>  m_shaderStages        = { };
         std::vector<VkShaderModule>                   m_shaderModules       = { };

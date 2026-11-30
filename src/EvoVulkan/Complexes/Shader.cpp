@@ -236,14 +236,17 @@ bool EvoVulkan::Complexes::Shader::ReCreatePipeLine(Types::RenderPass renderPass
         auto writeMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         auto attachment = Tools::Initializers::PipelineColorBlendAttachmentState(writeMask, m_blendEnable);
 
-        attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        /// Заданные факторы — только у первого вложения, остальные всегда смешиваются по альфе
+        const bool isFirst = i == 0;
+
+        attachment.srcColorBlendFactor = isFirst ? m_srcColorBlendFactor : VK_BLEND_FACTOR_SRC_ALPHA;
+        attachment.dstColorBlendFactor = isFirst ? m_dstColorBlendFactor : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 
         attachment.colorBlendOp        = VK_BLEND_OP_ADD;
         attachment.alphaBlendOp        = VK_BLEND_OP_ADD;
 
-        attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        attachment.srcAlphaBlendFactor = isFirst ? m_srcAlphaBlendFactor : VK_BLEND_FACTOR_SRC_ALPHA;
+        attachment.dstAlphaBlendFactor = isFirst ? m_dstAlphaBlendFactor : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 
         blendAttachmentStates.push_back(attachment);
     }
@@ -287,6 +290,13 @@ bool EvoVulkan::Complexes::Shader::ReCreatePipeLine(Types::RenderPass renderPass
     }
 
     return true;
+}
+
+void EvoVulkan::Complexes::Shader::SetBlendFactors(VkBlendFactor srcColor, VkBlendFactor dstColor, VkBlendFactor srcAlpha, VkBlendFactor dstAlpha) {
+    m_srcColorBlendFactor = srcColor;
+    m_dstColorBlendFactor = dstColor;
+    m_srcAlphaBlendFactor = srcAlpha;
+    m_dstAlphaBlendFactor = dstAlpha;
 }
 
 bool EvoVulkan::Complexes::Shader::Compile(
