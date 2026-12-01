@@ -48,8 +48,10 @@ namespace EvoVulkan::Types {
         buffer->m_bufferCreateInfo.sharingMode = sharingMode;
         buffer->m_bufferCreateInfo.flags = createFlags;
         buffer->m_memoryUsage = memoryUsage;
+        buffer->m_allocateFlags = allocateFlags;
 
         buffer->m_buffer = allocator->AllocBuffer(buffer->m_bufferCreateInfo, memoryUsage, allocateFlags);
+        buffer->InitPersistentMapping();
 
         if (data) {
             buffer->CopyToDevice(data, 0, memoryUsage == VMA_MEMORY_USAGE_CPU_ONLY);
@@ -115,11 +117,30 @@ namespace EvoVulkan::Types {
         Unmap();
     }
 
+    void VmaBuffer::InitPersistentMapping() {
+        m_persistentMapped = false;
+        m_mapped = nullptr;
+
+        if (m_buffer.m_allocation == VK_NULL_HANDLE || !(m_allocateFlags & VMA_ALLOCATION_CREATE_MAPPED_BIT)) {
+            return;
+        }
+
+        VmaAllocationInfo allocationInfo = { };
+        vmaGetAllocationInfo(*m_allocator, m_buffer.m_allocation, &allocationInfo);
+
+        m_mapped = allocationInfo.pMappedData;
+        m_persistentMapped = m_mapped != nullptr;
+    }
+
     VkResult EvoVulkan::Types::VmaBuffer::Map() {
-        EVK_TRACY_ZONE;
         if (m_buffer.m_allocation == VK_NULL_HANDLE) {
             return VkResult::VK_INCOMPLETE;
         }
+
+        if (m_persistentMapped) {
+            return VkResult::VK_SUCCESS;
+        }
+		EVK_TRACY_ZONE;
 
         if (m_mapped) {
             VK_HALT("Buffer::Map() : memory is already mapped!");
@@ -144,7 +165,10 @@ namespace EvoVulkan::Types {
     }
 
     void EvoVulkan::Types::VmaBuffer::Unmap() {
-        EVK_TRACY_ZONE;
+        if (m_persistentMapped) {
+            return;
+        }
+		EVK_TRACY_ZONE;
         if (m_mapped) {
             vmaUnmapMemory(*m_allocator, m_buffer.m_allocation);
             m_mapped = nullptr;
@@ -187,7 +211,8 @@ namespace EvoVulkan::Types {
             m_allocator->FreeBuffer(m_buffer);
             m_size = newSize;
             m_bufferCreateInfo = Tools::Initializers::BufferCreateInfo(m_bufferCreateInfo.usage, m_size);
-            m_buffer = m_allocator->AllocBuffer(m_bufferCreateInfo, m_memoryUsage);
+            m_buffer = m_allocator->AllocBuffer(m_bufferCreateInfo, m_memoryUsage, m_allocateFlags);
+            InitPersistentMapping();
             SetupDescriptor();
         }
     }

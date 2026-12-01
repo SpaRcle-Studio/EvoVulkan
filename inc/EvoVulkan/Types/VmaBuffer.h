@@ -66,6 +66,8 @@ namespace EvoVulkan::Types {
         void CopyFromDevice(void* data, uint64_t size = 0);
         void SetupDescriptor(VkDeviceSize offset = 0);
 
+        EVK_NODISCARD bool IsPersistentMapped() const noexcept { return m_persistentMapped; }
+
         VkResult Flush();
         VkResult Flush(uint64_t offset, uint64_t size);
         VkResult Bind();
@@ -74,8 +76,13 @@ namespace EvoVulkan::Types {
         void Unmap();
 
     private:
+        void InitPersistentMapping();
+
+    private:
         VkBufferCreateInfo     m_bufferCreateInfo = { };
         VmaMemoryUsage         m_memoryUsage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        VmaAllocationCreateFlags m_allocateFlags = 0;
+        bool                   m_persistentMapped = false;
         void*                  m_mapped     = nullptr;
         Memory::Allocator*     m_allocator  = nullptr;
         Memory::Buffer         m_buffer     = { };
