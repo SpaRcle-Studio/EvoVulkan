@@ -459,8 +459,6 @@ bool EvoVulkan::Core::VulkanKernel::ReCreateFrameBuffers() {
         return true;
     }
 
-    VK_GRAPH("VulkanKernel::ReCreateFrameBuffers() : re-creating vulkan frame buffers...");
-
     const uint32_t width = m_swapchain->GetSurfaceWidth();
     const uint32_t height = m_swapchain->GetSurfaceHeight();
 
@@ -573,19 +571,21 @@ void EvoVulkan::Core::VulkanKernel::WaitAllFences() {
 EvoVulkan::Core::FrameResult EvoVulkan::Core::VulkanKernel::PrepareFrame() {
     EVK_TRACY_ZONE;
 
-    if (m_autoSwapChainResize) {
+    if (m_autoSwapChainResize && m_swapchain) {
         if (m_newWidth > 0 && m_newHeight > 0) {
-            VK_LOG("VulkanKernel::PrepareFrame() : auto swapchain resize triggered!");
-            ReCreate(FrameResult::OutOfDate);
+            if (static_cast<uint32_t>(m_newWidth) != m_swapchain->GetSurfaceWidth() ||
+                static_cast<uint32_t>(m_newHeight) != m_swapchain->GetSurfaceHeight()) {
+                ReCreate(FrameResult::OutOfDate);
+            }
+            else {
+                m_newWidth = -1;
+                m_newHeight = -1;
+            }
         }
     }
 
     if (!m_swapchain) {
         return FrameResult::Success;
-    }
-
-    if (m_swapchain->IsDirty()) {
-        VK_LOG("VulkanKernel::PrepareFrame() : swapchain is dirty!");
     }
 
     FrameSync& frame = m_frames[m_frameIndex];
@@ -608,13 +608,9 @@ EvoVulkan::Core::FrameResult EvoVulkan::Core::VulkanKernel::PrepareFrame() {
         }
     #endif
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-        VK_LOG("VulkanKernel::PrepareFrame() : window has been resized!");
         return FrameResult::OutOfDate;
     }
-    else if (result == VK_SUBOPTIMAL_KHR) {
-        VK_LOG("VulkanKernel::PrepareFrame() : window has been suboptimal!");
-    }
-    else if (result != VK_SUCCESS) {
+    else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         VK_ERROR("VulkanKernel::PrepareFrame() : failed to acquire next image! Reason: " + Tools::Convert::result_to_description(result));
         if (result == VK_ERROR_DEVICE_LOST) {
             return FrameResult::DeviceLost;
@@ -688,9 +684,6 @@ EvoVulkan::Core::FrameResult EvoVulkan::Core::VulkanKernel::QueuePresent() {
     if (!((result == VK_SUCCESS) || (result == VK_SUBOPTIMAL_KHR))) {
         if (result == VK_ERROR_OUT_OF_DATE_KHR) {
             /// Swap chain is no longer compatible with the surface and needs to be recreated
-            VK_LOG("VulkanKernel::WaitIdle() : window has been resized!");
-            /// Reset the flag for the next frame
-            //m_imageAcquiredThisFrame = false;
             return FrameResult::OutOfDate;
         }
         else {
@@ -726,17 +719,32 @@ EvoVulkan::Core::FrameResult EvoVulkan::Core::VulkanKernel::SubmitFrame() {
 bool EvoVulkan::Core::VulkanKernel::ReCreate(FrameResult reason) {
     EVK_TRACY_ZONE;
 
+    const char* pReason = "Unknown";
+    switch (reason) {
+        case FrameResult::None: pReason = "None"; break;
+        case FrameResult::Success: pReason = "Success"; break;
+        case FrameResult::Error: pReason = "Error"; break;
+        case FrameResult::Fatal: pReason = "Fatal"; break;
+        case FrameResult::DeviceLost: pReason = "Device lost"; break;
+        case FrameResult::OutOfDate: pReason = "Out of date"; break;
+        case FrameResult::Dirty: pReason = "Dirty"; break;
+        case FrameResult::Suboptimal: pReason = "Suboptimal"; break;
+        default: break;
+    }
+
+    VK_LOG(
+        "VulkanKernel::ReCreate() : pending size = " + std::to_string(m_newWidth) + "x" + std::to_string(m_newHeight) +
+        ", reason = " + pReason
+    );
+
     /// Reset the flag when recreating swapchain
   //  m_imageAcquiredThisFrame = false;
-    VK_LOG("VulkanKernel::ReCreate() : re-creating vulkan kernel...");
 
     for (auto& frame : m_imagesInFlight) {
         frame = VK_NULL_HANDLE;
     }
 
     if (reason == FrameResult::OutOfDate || reason == FrameResult::Suboptimal) {
-        VK_INFO("VulkanKernel::ReCreate() : waiting for a change in the size of the client window...");
-
         if (!m_autoSwapChainResize) {
             /// ждем пока управляющая сторона передаст размеры окна, иначе будет рассинхрон
             while (true) {
@@ -759,9 +767,6 @@ bool EvoVulkan::Core::VulkanKernel::ReCreate(FrameResult reason) {
 
         std::lock_guard<std::recursive_mutex> lock(m_mutex);
 
-        VK_LOG("VulkanKernel::ReCreate() : set new sizes: width = " +
-               std::to_string(m_newWidth) + "; height = " + std::to_string(m_newHeight));
-
         if (!m_isPostInitialized) {
             VK_ERROR("VulkanKernel::ReCreate() : kernel is not ready!");
             return false;
@@ -774,10 +779,6 @@ bool EvoVulkan::Core::VulkanKernel::ReCreate(FrameResult reason) {
         if (m_newWidth > 0 && m_newHeight > 0) {
             m_width = m_newWidth;
             m_height = m_newHeight;
-        }
-        else {
-            VK_LOG("VulkanKernel::ReCreate() : new window size is not set, using current size " +
-                   std::to_string(m_width) + "x" + std::to_string(m_height));
         }
 
         m_newWidth = -1;
@@ -813,13 +814,11 @@ bool EvoVulkan::Core::VulkanKernel::ReCreate(FrameResult reason) {
         return false;
     }
 
-    VK_LOG("VulkanKernel::ReCreate() : calling custom on-resize function...");
     if (!OnResize()) {
         VK_ERROR("VulkanKernel::ReCreate() : failed to resize inherited class!");
         return false;
     }
 
-    VK_GRAPH("VulkanKernel::ReCreate() : re-creating synchronizations...");
     if (!ReCreateSynchronizations(reason)) {
         VK_ERROR("VulkanKernel::ReCreate() : failed to re-create synchronizations!");
        // m_imageAcquiredThisFrame = false;  ///< Reset flag on error
@@ -867,8 +866,6 @@ void EvoVulkan::Core::VulkanKernel::SetSize(uint32_t width, uint32_t height)  {
         (m_newWidth == -1 && m_newHeight == -1 && m_width == width && m_height == height)) {
         return;
     }
-
-    VK_LOG("VulkanKernel::SetSize() : setting new surface sizes: " + std::to_string(width) + "x" + std::to_string(height));
 
     m_newWidth  = width;
     m_newHeight = height;

@@ -103,11 +103,14 @@ bool EvoVulkan::Types::Swapchain::ReSetup(uint32_t width, uint32_t height, uint3
         return false;
     }
 
-    VK_GRAPH("Swapchain::ReSetup() : re-setting up vulkan swapchain..."
-         "\n\tWidth: " + std::to_string(width) + "\n\tHeight: " + std::to_string(height) + "\n\tImages count: " + std::to_string(countImages)
-     );
-
     VkSwapchainKHR oldSwapchain = m_swapchain;
+    const bool initialCreation = oldSwapchain == VK_NULL_HANDLE;
+
+    if (initialCreation) {
+        VK_GRAPH("Swapchain::ReSetup() : re-setting up vulkan swapchain..."
+             "\n\tWidth: " + std::to_string(width) + "\n\tHeight: " + std::to_string(height) + "\n\tImages count: " + std::to_string(countImages)
+         );
+    }
 
     // Get physical device surface properties and formats
     VkSurfaceCapabilitiesKHR surfCaps = {};
@@ -183,9 +186,11 @@ bool EvoVulkan::Types::Swapchain::ReSetup(uint32_t width, uint32_t height, uint3
             preTransform = surfCaps.currentTransform;
     }
 
-    VK_GRAPH("Swapchain::ReSetup() : desired number of swapchain images: " + std::to_string(desiredNumberOfSwapchainImages) +
-        "\n\tMin image count: " + std::to_string(surfCaps.minImageCount) +
-        "\n\tMax image count: " + std::to_string(surfCaps.maxImageCount));
+    if (initialCreation) {
+        VK_GRAPH("Swapchain::ReSetup() : desired number of swapchain images: " + std::to_string(desiredNumberOfSwapchainImages) +
+            "\n\tMin image count: " + std::to_string(surfCaps.minImageCount) +
+            "\n\tMax image count: " + std::to_string(surfCaps.maxImageCount));
+    }
 
     // Find a supported composite alpha format (not all devices support alpha opaque)
     VkCompositeAlphaFlagBitsKHR compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -232,7 +237,9 @@ bool EvoVulkan::Types::Swapchain::ReSetup(uint32_t width, uint32_t height, uint3
         swapchainCI.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     }
 
-    VK_GRAPH("Swapchain::ReSetup() : creating swapchain struct...");
+    if (initialCreation) {
+        VK_GRAPH("Swapchain::ReSetup() : creating swapchain struct...");
+    }
 
     {
         EVK_TRACY_ZONE_N("vkCreateSwapchainKHR");
@@ -261,14 +268,18 @@ bool EvoVulkan::Types::Swapchain::ReSetup(uint32_t width, uint32_t height, uint3
         DestroyBuffers();
     }
 
-    VK_GRAPH("Swapchain::ReSetup() : creating images...");
+    if (initialCreation) {
+        VK_GRAPH("Swapchain::ReSetup() : creating images...");
+    }
 
     if (!CreateImages()) {
         VK_ERROR("Swapchain::ReSetup() : failed to create images!");
         return false;
     }
 
-    VK_GRAPH("Swapchain::ReSetup() : creating buffers...");
+    if (initialCreation) {
+        VK_GRAPH("Swapchain::ReSetup() : creating buffers...");
+    }
 
     if (!CreateBuffers()) {
         VK_ERROR("Swapchain::ReSetup() : failed to create buffers!");
@@ -277,7 +288,9 @@ bool EvoVulkan::Types::Swapchain::ReSetup(uint32_t width, uint32_t height, uint3
 
     m_dirty = false;
 
-    VK_GRAPH("Swapchain::ReSetup() : swapchain is successfully re-configured!");
+    if (initialCreation) {
+        VK_GRAPH("Swapchain::ReSetup() : swapchain is successfully re-configured!");
+    }
 
     return true;
 }
@@ -390,8 +403,6 @@ bool EvoVulkan::Types::Swapchain::CreateImages() {
         VK_ERROR("Swapchain::CreateImages() : swapchain image count is zero!");
         return false;
     }
-
-    VK_LOG("Swapchain::CreateImages() : using " + std::to_string(countImages) + " images");
 
     m_swapchainImages.resize(countImages);
 
