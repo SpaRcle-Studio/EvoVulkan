@@ -25,6 +25,7 @@ void EvoVulkan::Types::Swapchain::ReleaseSurface() {
     m_swapchainImages.clear();
     m_surfaceWidth = 0;
     m_surfaceHeight = 0;
+    m_presentMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
     m_dirty = false;
 }
 
@@ -162,9 +163,11 @@ bool EvoVulkan::Types::Swapchain::ReSetup(uint32_t width, uint32_t height, uint3
         return false;
     }
 
-    VK_GRAPH("Swapchain::ReSetup() : getting present mode...");
-    m_presentMode = Tools::GetPresentMode(*m_device, *m_surface, m_vsync);
-    VK_GRAPH("Swapchain::ReSetup() : present mode: " + EvoVulkan::Tools::Convert::PresentModeToString(m_presentMode));
+    if (m_presentMode == VK_PRESENT_MODE_MAX_ENUM_KHR) {
+        VK_GRAPH("Swapchain::ReSetup() : getting present mode...");
+        m_presentMode = Tools::GetPresentMode(*m_device, *m_surface, m_vsync);
+        VK_GRAPH("Swapchain::ReSetup() : present mode: " + EvoVulkan::Tools::Convert::PresentModeToString(m_presentMode));
+    }
 
     /// Determine the number of images
     uint32_t desiredNumberOfSwapchainImages = EVK_MAX(surfCaps.minImageCount, countImages);
@@ -497,6 +500,7 @@ void EvoVulkan::Types::Swapchain::SetVSync(bool vsync) {
         return;
     }
     m_dirty = true;
+    m_presentMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
     m_vsync = vsync;
 }
 

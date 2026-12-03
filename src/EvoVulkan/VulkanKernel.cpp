@@ -767,7 +767,6 @@ bool EvoVulkan::Core::VulkanKernel::ReCreate(FrameResult reason) {
             return false;
         }
 
-        WaitAllFences();
         vkDeviceWaitIdle(*m_device);
 
         /// OutOfDate/Suboptimal может прийти без нового размера окна (например, при авто-ресайзе размер
@@ -785,7 +784,6 @@ bool EvoVulkan::Core::VulkanKernel::ReCreate(FrameResult reason) {
         m_newHeight = -1;
     }
     else {
-        WaitAllFences();
         vkDeviceWaitIdle(*m_device);
     }
 
@@ -863,6 +861,13 @@ void EvoVulkan::Core::VulkanKernel::SetMultisampling(uint32_t sampleCount) {
 void EvoVulkan::Core::VulkanKernel::SetSize(uint32_t width, uint32_t height)  {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
 
+    const int32_t signedWidth = static_cast<int32_t>(width);
+    const int32_t signedHeight = static_cast<int32_t>(height);
+    if ((m_newWidth == signedWidth && m_newHeight == signedHeight) ||
+        (m_newWidth == -1 && m_newHeight == -1 && m_width == width && m_height == height)) {
+        return;
+    }
+
     VK_LOG("VulkanKernel::SetSize() : setting new surface sizes: " + std::to_string(width) + "x" + std::to_string(height));
 
     m_newWidth  = width;
@@ -933,55 +938,46 @@ void EvoVulkan::Core::VulkanKernel::DestroySynchronizations(FrameResult reason) 
     //m_imagesInFlight.clear();
 }
 
-bool EvoVulkan::Core::VulkanKernel::ReCreateSynchronizations(FrameResult reason) {
-    DestroySynchronizations(reason);
+bool EvoVulkan::Core::VulkanKernel::ReCreateSynchronizations(FrameResult /*reason*/) {
+    const uint32_t maxFramesInFlight = GetMaxFramesInFlight();
+    const uint32_t imageCount = m_swapchain ? m_swapchain->GetCountImages() : 0;
 
-    m_frames.resize(GetMaxFramesInFlight());
-    //m_imageAvailable.resize(m_swapchain ? m_swapchain->GetCountImages() : 0);
-    m_renderFinished.resize(m_swapchain ? m_swapchain->GetCountImages() : 0);
+    for (uint32_t i = maxFramesInFlight; i < m_frames.size(); ++i) {
+        Tools::DestroyVulkanSemaphore(*GetDevice(), &m_frames[i].imageAvailable);
+        Tools::DestroyVulkanFence(*GetDevice(), &m_frames[i].inFlightFence);
+    }
+    m_frames.resize(maxFramesInFlight, FrameSync{VK_NULL_HANDLE, VK_NULL_HANDLE});
+
+    for (uint32_t i = imageCount; i < m_renderFinished.size(); ++i) {
+        Tools::DestroyVulkanSemaphore(*GetDevice(), &m_renderFinished[i]);
+    }
+    m_renderFinished.resize(imageCount, VK_NULL_HANDLE);
 
     for (auto& frame : m_frames) {
-        frame.imageAvailable = Tools::CreateVulkanSemaphore(*m_device);
-        //frame.renderFinished = Tools::CreateVulkanSemaphore(*m_device);
-
-        if (reason != FrameResult::OutOfDate && reason != FrameResult::Suboptimal || frame.inFlightFence == VK_NULL_HANDLE) {
+        if (frame.imageAvailable == VK_NULL_HANDLE) {
+            frame.imageAvailable = Tools::CreateVulkanSemaphore(*m_device);
+        }
+        if (frame.inFlightFence == VK_NULL_HANDLE) {
             frame.inFlightFence = Tools::CreateVulkanFence(*m_device, VK_FENCE_CREATE_SIGNALED_BIT);
         }
-
-        //if (!frame.imageAvailable || !frame.renderFinished || !frame.inFlightFence) {
-        if (!frame.inFlightFence) {
+        if (!frame.imageAvailable || !frame.inFlightFence) {
             VK_ERROR("VulkanKernel::ReCreateSynchronizations() : failed to create frame synchronization objects!");
             return false;
         }
     }
 
-    //for (auto& semaphore : m_imageAvailable) {
-    //    semaphore = Tools::CreateVulkanSemaphore(*m_device);
-    //    if (!semaphore) {
-    //        VK_ERROR("VulkanKernel::ReCreateSynchronizations() : failed to create image available semaphore!");
-    //        return false;
-    //    }
-    //}
-
     for (auto& semaphore : m_renderFinished) {
-        semaphore = Tools::CreateVulkanSemaphore(*m_device);
+        if (semaphore == VK_NULL_HANDLE) {
+            semaphore = Tools::CreateVulkanSemaphore(*m_device);
+        }
         if (!semaphore) {
             VK_ERROR("VulkanKernel::ReCreateSynchronizations() : failed to create render finished semaphore!");
             return false;
         }
     }
 
-    m_imagesInFlight.resize(m_swapchain ? m_swapchain->GetCountImages() : 0, VK_NULL_HANDLE);
-    //for (auto& imageFence : m_imagesInFlight) {
-    //    imageFence = Tools::CreateVulkanFence(*m_device, VK_FENCE_CREATE_SIGNALED_BIT);
-    //}
-
-
-    /// Set up submit info structure
-    /// Semaphores will stay the same during application lifetime
-    /// Command buffer submission info is set by each example
+    m_imagesInFlight.assign(imageCount, VK_NULL_HANDLE);
     m_submitInfo = SubmitInfo();
-
     ClearSubmitQueue();
 
     return true;
