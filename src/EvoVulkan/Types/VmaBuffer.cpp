@@ -176,17 +176,20 @@ namespace EvoVulkan::Types {
     }
 
     VkResult EvoVulkan::Types::VmaBuffer::Flush() {
-        return Flush(0, m_size);
+        if (!m_mapped) EVK_UNLIKELY_ATTRIBUTE {
+            VK_ERROR("Buffer::Flush() : memory is not mapped!");
+            return VkResult::VK_INCOMPLETE;
+        }
+        return vmaFlushAllocation(*m_allocator, m_buffer.m_allocation, 0, m_size);
     }
 
     VkResult EvoVulkan::Types::VmaBuffer::Flush(uint64_t offset, uint64_t size) {
-        EVK_TRACY_ZONE;
-        if (!m_mapped) {
+        if (!m_mapped) EVK_UNLIKELY_ATTRIBUTE {
             VK_ERROR("Buffer::Flush() : memory is not mapped!");
             return VkResult::VK_INCOMPLETE;
         }
 
-        if (size + offset > m_size) {
+        if (size + offset > m_size) EVK_UNLIKELY_ATTRIBUTE {
             VK_ERROR("Buffer::Flush() : size is greater than buffer size!");
             return VkResult::VK_INCOMPLETE;
         }

@@ -47,6 +47,20 @@
 #define EVK_NODISCARD [[nodiscard]]
 #define EVK_FALLTHROUGH [[fallthrough]]
 
+#ifdef __has_cpp_attribute
+    #define EVK_HAS_ATTRIBUTE __has_cpp_attribute
+#else
+    #define EVK_HAS_ATTRIBUTE(x) (0)
+#endif
+
+#if EVK_HAS_ATTRIBUTE(likely) || defined(EVK_MSVC)
+    #define EVK_LIKELY_ATTRIBUTE [[likely]]
+    #define EVK_UNLIKELY_ATTRIBUTE [[unlikely]]
+#else
+    #define EVK_LIKELY_ATTRIBUTE
+    #define EVK_UNLIKELY_ATTRIBUTE
+#endif
+
 #define EVK_INLINE inline
 #define EVK_ID_INVALID -1
 
