@@ -64,6 +64,7 @@ namespace EvoVulkan::Types {
         EVK_NODISCARD bool IsExtensionSupported(const std::string& extension) const;
         EVK_NODISCARD bool IsSupportLinearBlitting(const VkFormat& imageFormat) const;
         EVK_NODISCARD bool IsShaderViewportIndexLayerSupported() const noexcept { return m_shaderViewportIndexLayerSupported; }
+        EVK_NODISCARD const VkPhysicalDeviceFeatures& GetFeatures() const noexcept { return m_deviceFeatures2.features; }
         EVK_NODISCARD bool IsValidationEnabled() const noexcept { return m_instance->IsValidationEnabled(); }
         EVK_NODISCARD VkCommandPool CreateCommandPool(VkCommandPoolCreateFlags flagBits) const;
 	#if defined(EVO_VULKAN_TRACY_GPU_PROFILER)
