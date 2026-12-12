@@ -74,6 +74,9 @@ namespace EvoVulkan::Types {
 
         void WaitQueuesIdle() const;
         void WaitGraphicsQueueIdle() const;
+        /// false - устройство потеряно или GPU не ответил за FenceTimeoutSeconds (IsLost станет true)
+        bool WaitForFence(const VkFence& fence) const;
+        EVK_NODISCARD bool IsLost() const noexcept { return m_isLost; }
         void OnDeviceLost() const;
         void SimulateDeviceLost() const;
 
@@ -113,6 +116,9 @@ namespace EvoVulkan::Types {
         bool m_shaderViewportIndexLayerSupported = false;
         bool m_deviceFaultExtensionSupported = false;
         bool m_dynamicRenderingSupport = false;
+
+        static constexpr uint32_t FenceTimeoutSeconds = 10;
+        mutable bool m_isLost = false;
 
     };
 }

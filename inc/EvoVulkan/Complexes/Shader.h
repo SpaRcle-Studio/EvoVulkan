@@ -65,6 +65,9 @@ namespace EvoVulkan::Complexes {
         /// остальные смешиваются SRC_ALPHA / ONE_MINUS_SRC_ALPHA (нужна возможность independentBlend)
         void SetBlendFactors(VkBlendFactor srcColor, VkBlendFactor dstColor, VkBlendFactor srcAlpha, VkBlendFactor dstAlpha);
 
+        /// Вызывать до Compile. Без записи цвета вложения не меняются, даже если фрагментный шейдер их не пишет
+        void SetColorWriteEnabled(bool enabled) { m_colorWriteEnabled = enabled; }
+
         bool Compile(
                 VkPolygonMode polygonMode,
                 VkCullModeFlags cullMode,
@@ -118,6 +121,7 @@ namespace EvoVulkan::Complexes {
         VkPipelineLayout                              m_pipelineLayout      = VK_NULL_HANDLE;
 
         VkBool32                                      m_blendEnable         = VK_FALSE;
+        bool                                          m_colorWriteEnabled   = true;
         VkBlendFactor                                 m_srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
         VkBlendFactor                                 m_dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         VkBlendFactor                                 m_srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;

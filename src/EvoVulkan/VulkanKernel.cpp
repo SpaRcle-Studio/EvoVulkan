@@ -559,9 +559,8 @@ void EvoVulkan::Core::VulkanKernel::WaitAllFences() {
     //}
 
     for (auto& frame : m_frames) {
-        VkResult result = vkWaitForFences(*m_device, 1, &frame.inFlightFence, VK_TRUE, UINT64_MAX);
-        if (result != VK_SUCCESS) {
-            VK_HALT("VulkanKernel::WaitAllFences() : failed to wait for in-flight fence! Reason: " + Tools::Convert::result_to_description(result));
+        if (!m_device->WaitForFence(frame.inFlightFence)) {
+            return;
         }
     }
 
@@ -594,7 +593,9 @@ EvoVulkan::Core::FrameResult EvoVulkan::Core::VulkanKernel::PrepareFrame() {
     {
         EVK_TRACY_ZONE_N("Wait for in-flight fence");
         EVK_TRACY_ZONE_COLOR(0xffa500);
-        vkWaitForFences(*m_device, 1, &frame.inFlightFence, VK_TRUE, UINT64_MAX);
+        if (!m_device->WaitForFence(frame.inFlightFence)) {
+            return FrameResult::DeviceLost;
+        }
     }
 
     // 2. Получаем image от swapchain
@@ -626,7 +627,9 @@ EvoVulkan::Core::FrameResult EvoVulkan::Core::VulkanKernel::PrepareFrame() {
     if (m_imagesInFlight[m_imageIndex] != VK_NULL_HANDLE) {
         EVK_TRACY_ZONE_N("Wait for image in-flight fence");
         EVK_TRACY_ZONE_COLOR(0xff4500);
-        vkWaitForFences(*m_device, 1, &m_imagesInFlight[m_imageIndex], VK_TRUE, UINT64_MAX);
+        if (!m_device->WaitForFence(m_imagesInFlight[m_imageIndex])) {
+            return FrameResult::DeviceLost;
+        }
     }
 
     // 4. Привязываем image к текущему frame fence
@@ -768,6 +771,10 @@ bool EvoVulkan::Core::VulkanKernel::ReCreate(FrameResult reason) {
         }
 
         WaitAllFences();
+        /// У vkDeviceWaitIdle нет таймаута: на зависшем GPU он не вернётся
+        if (m_device->IsLost()) {
+            return false;
+        }
         vkDeviceWaitIdle(*m_device);
 
         /// OutOfDate/Suboptimal может прийти без нового размера окна (например, при авто-ресайзе размер
@@ -786,6 +793,9 @@ bool EvoVulkan::Core::VulkanKernel::ReCreate(FrameResult reason) {
     }
     else {
         WaitAllFences();
+        if (m_device->IsLost()) {
+            return false;
+        }
         vkDeviceWaitIdle(*m_device);
     }
 

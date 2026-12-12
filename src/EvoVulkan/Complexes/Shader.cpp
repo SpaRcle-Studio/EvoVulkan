@@ -233,7 +233,9 @@ bool EvoVulkan::Complexes::Shader::ReCreatePipeLine(Types::RenderPass renderPass
     std::vector<VkPipelineColorBlendAttachmentState> blendAttachmentStates = {};
 
     for (uint32_t i = 0; i < m_renderPass.m_countColorAttach; ++i) {
-        auto writeMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        const VkColorComponentFlags writeMask = m_colorWriteEnabled
+            ? VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT
+            : 0;
         auto attachment = Tools::Initializers::PipelineColorBlendAttachmentState(writeMask, m_blendEnable);
 
         /// Заданные факторы — только у первого вложения, остальные всегда смешиваются по альфе

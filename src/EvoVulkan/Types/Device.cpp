@@ -503,7 +503,34 @@ namespace EvoVulkan::Types {
         }
     }
 
+    bool Device::WaitForFence(const VkFence& fence) const {
+        if (m_isLost) {
+            return false;
+        }
+
+        constexpr uint64_t second = 1000000000ull;
+        const VkResult result = vkWaitForFences(m_logicalDevice, 1, &fence, VK_TRUE, FenceTimeoutSeconds * second);
+        if (result == VK_SUCCESS) {
+            return true;
+        }
+
+        if (result == VK_TIMEOUT) {
+            VK_ERROR("Device::WaitForFence() : GPU does not respond for " + std::to_string(FenceTimeoutSeconds) + " seconds!");
+        }
+        else {
+            VK_ERROR("Device::WaitForFence() : failed to wait for fence! Reason: " + Tools::Convert::result_to_description(result));
+        }
+
+        OnDeviceLost();
+        return false;
+    }
+
     void Device::OnDeviceLost() const {
+        if (m_isLost) {
+            return;
+        }
+        m_isLost = true;
+
         VK_ERROR("Device::OnDeviceLost() : device is lost!");
 
         if (!m_deviceFaultExtensionSupported) {
