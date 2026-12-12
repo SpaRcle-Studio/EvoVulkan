@@ -239,6 +239,11 @@ EvoVulkan::Types::Texture* EvoVulkan::Types::Texture::Load(TextureLoadInfo info,
         return nullptr;
     }
 
+    if (info.arrayLayers > 0 && (info.preparedMipChain || Tools::IsBlockCompressedFormat(info.format))) {
+        VK_ERROR("Texture::Load() : texture arrays support only uncompressed data without a prepared mip chain!");
+        return nullptr;
+    }
+
     auto&& pTexture = new Texture();
     {
         pTexture->m_canBeDestroyed    = true;
@@ -258,6 +263,10 @@ EvoVulkan::Types::Texture* EvoVulkan::Types::Texture::Load(TextureLoadInfo info,
 
 bool EvoVulkan::Types::Texture::Create(EvoVulkan::Types::VmaBuffer *stagingBuffer) {
     EVK_TRACY_ZONE;
+
+    const bool isArray = m_loadInfo.arrayLayers > 0;
+    const uint32_t layersCount = isArray ? m_loadInfo.arrayLayers : 1;
+
     auto&& imageCI = Types::ImageCreateInfo(
         m_loadInfo.pAllocator, m_loadInfo.pPool,
         m_loadInfo.width, m_loadInfo.height, 1,
@@ -267,7 +276,7 @@ bool EvoVulkan::Types::Texture::Create(EvoVulkan::Types::VmaBuffer *stagingBuffe
         1 /** sample count */,
         m_loadInfo.cpuUsage /** cpu usage */,
         m_loadInfo.mipLevels,
-        1 /** layers count */
+        layersCount
     );
 
     if (!(m_image = Types::Image::Create(imageCI)).Valid()) {
@@ -279,7 +288,31 @@ bool EvoVulkan::Types::Texture::Create(EvoVulkan::Types::VmaBuffer *stagingBuffe
 
     m_image.TransitionImageLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copyCmd);
 
-    Tools::CopyBufferToImage(copyCmd, *stagingBuffer, m_image, m_loadInfo.width, m_loadInfo.height, m_loadInfo.mipLevels, m_image.GetFormat(), false, m_loadInfo.preparedMipChain);
+    if (isArray) {
+        if (!copyCmd->IsBegin() && !copyCmd->Begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)) {
+            VK_ERROR("Texture::Create() : failed to begin command buffer!");
+            return false;
+        }
+
+        const VkDeviceSize layerSize = m_loadInfo.imageSize / layersCount;
+
+        std::vector<VkBufferImageCopy> regions(layersCount);
+        for (uint32_t layer = 0; layer < layersCount; ++layer) {
+            VkBufferImageCopy& region = regions[layer];
+            region = {};
+            region.bufferOffset = layerSize * layer;
+            region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            region.imageSubresource.mipLevel = 0;
+            region.imageSubresource.baseArrayLayer = layer;
+            region.imageSubresource.layerCount = 1;
+            region.imageExtent = { static_cast<uint32_t>(m_loadInfo.width), static_cast<uint32_t>(m_loadInfo.height), 1 };
+        }
+
+        vkCmdCopyBufferToImage(*copyCmd, *stagingBuffer, m_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(regions.size()), regions.data());
+    }
+    else {
+        Tools::CopyBufferToImage(copyCmd, *stagingBuffer, m_image, m_loadInfo.width, m_loadInfo.height, m_loadInfo.mipLevels, m_image.GetFormat(), false, m_loadInfo.preparedMipChain);
+    }
 
     if (m_loadInfo.mipLevels != 1) {
         if (m_loadInfo.preparedMipChain || Tools::IsBlockCompressedFormat(m_image.GetFormat())) {
@@ -304,7 +337,15 @@ bool EvoVulkan::Types::Texture::Create(EvoVulkan::Types::VmaBuffer *stagingBuffe
 
     //!=================================================================================================================
 
-    m_view = Tools::CreateImageView(m_image, m_image.GetAspect(), m_cubeMap ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D, 0);
+    VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_2D;
+    if (m_cubeMap) {
+        viewType = VK_IMAGE_VIEW_TYPE_CUBE;
+    }
+    else if (isArray) {
+        viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    }
+
+    m_view = Tools::CreateImageView(m_image, m_image.GetAspect(), viewType, 0);
 
     if (m_view == VK_NULL_HANDLE) {
         VK_ERROR("Texture::Create() : failed to create image view!");
@@ -351,12 +392,14 @@ bool EvoVulkan::Types::Texture::GenerateMipmaps(
     int32_t mipWidth  = texture->m_loadInfo.width;
     int32_t mipHeight = texture->m_loadInfo.height;
 
+    const uint32_t layersCount = texture->m_loadInfo.arrayLayers > 0 ? texture->m_loadInfo.arrayLayers : 1;
+
     VkImageSubresourceRange subresourceRange = {
         .aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
         .baseMipLevel   = 0, // default
         .levelCount     = 1,
         .baseArrayLayer = 0,
-        .layerCount     = 1
+        .layerCount     = layersCount
     };
 
     for (uint32_t i = 1; i < texture->m_loadInfo.mipLevels; i++) {
@@ -378,13 +421,13 @@ bool EvoVulkan::Types::Texture::GenerateMipmaps(
             blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             blit.srcSubresource.mipLevel = i - 1;
             blit.srcSubresource.baseArrayLayer = 0;
-            blit.srcSubresource.layerCount = 1;
+            blit.srcSubresource.layerCount = layersCount;
             blit.dstOffsets[0] = {0, 0, 0};
             blit.dstOffsets[1] = { mipWidth > 1 ? mipWidth / 2 : 1, mipHeight > 1 ? mipHeight / 2 : 1, 1 };
             blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             blit.dstSubresource.mipLevel = i;
             blit.dstSubresource.baseArrayLayer = 0;
-            blit.dstSubresource.layerCount = 1;
+            blit.dstSubresource.layerCount = layersCount;
 
             vkCmdBlitImage(*singleBuffer,
                            texture->m_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,

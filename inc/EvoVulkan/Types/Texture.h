@@ -41,6 +41,8 @@ namespace EvoVulkan::Types {
         int32_t height = 0;
         uint64_t imageSize = 0;
         uint32_t mipLevels = 0;
+        /// 0 - обычная 2D-текстура; иначе массив: слои лежат в pixels подряд, только нулевой мип, вид 2D_ARRAY
+        uint32_t arrayLayers = 0;
         VkFilter filter = VK_FILTER_MAX_ENUM;
         VkSamplerAddressMode addressMode = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         bool cpuUsage = false;
