@@ -174,6 +174,12 @@ namespace EvoVulkan::Core {
             return false;
         }
 
+        m_pUploadQueue = Memory::UploadQueue::Create(m_allocator);
+        if (!m_pUploadQueue) {
+            VK_ERROR("VulkanKernel::Init() : failed to create upload queue!");
+            return false;
+        }
+
         m_descriptorManager = Core::DescriptorManager::Create(m_device);
 
         if (m_surface && !m_surface->Init(m_device)) {
@@ -184,10 +190,9 @@ namespace EvoVulkan::Core {
         const auto graphicsIndex = static_cast<uint32_t>(m_device->GetQueues()->GetGraphicsIndex());
         const auto computeIndex = static_cast<uint32_t>(m_device->GetQueues()->GetComputeIndex());
 
-        m_cmdPool = Types::CmdPool::Create(m_device, graphicsIndex, false);
         m_resettableCmdPool = Types::CmdPool::Create(m_device, graphicsIndex, true);
         m_computeCmdPool = Types::CmdPool::Create(m_device, computeIndex, false);
-        if (!m_cmdPool || !m_resettableCmdPool || !m_computeCmdPool) {
+        if (!m_resettableCmdPool || !m_computeCmdPool) {
             VK_ERROR("VulkanKernel::Init() : failed to create command pools!");
             return false;
         }
@@ -247,7 +252,6 @@ namespace EvoVulkan::Core {
             m_multisample = Types::MultisampleTarget::Create(
                 m_device,
                 m_allocator,
-                m_cmdPool,
                 m_swapchain->GetSurfaceWidth(),
                 m_swapchain->GetSurfaceHeight(),
                 { m_swapchain->GetColorFormat() },
@@ -332,7 +336,6 @@ namespace EvoVulkan::Core {
 
         SR_SAFE_DELETE_PTR(m_swapchain);
         SR_SAFE_DELETE_PTR(m_surface);
-        SR_SAFE_DELETE_PTR(m_cmdPool);
         SR_SAFE_DELETE_PTR(m_computeCmdPool);
         SR_SAFE_DELETE_PTR(m_resettableCmdPool);
 
@@ -341,6 +344,7 @@ namespace EvoVulkan::Core {
         }
         m_frameCmdPools.clear();
 
+        SR_SAFE_DELETE_PTR(m_pUploadQueue);
         SR_SAFE_DELETE_PTR(m_allocator);
         SR_SAFE_DELETE_PTR(m_device);
 
@@ -587,6 +591,10 @@ namespace EvoVulkan::Core {
                 return;
             }
         }
+
+        if (m_pUploadQueue) {
+            m_pUploadQueue->WaitIdle();
+        }
     }
 
     FrameResult VulkanKernel::PrepareFrame() {
@@ -669,6 +677,8 @@ namespace EvoVulkan::Core {
             VK_WARN("VulkanKernel::WaitComputeIdle() : compute command buffer is not allocated!");
             return;
         }
+
+        m_pUploadQueue->WaitIdle();
 
         VkSubmitInfo submitInfo = Tools::Initializers::SubmitInfo();
         submitInfo.commandBufferCount = 1;

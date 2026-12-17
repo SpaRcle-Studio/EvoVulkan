@@ -60,7 +60,6 @@ namespace EvoVulkan::Types {
     #endif
 
         void WaitQueuesIdle() const;
-        void WaitGraphicsQueueIdle() const;
         /// false - устройство потеряно или GPU не ответил за FenceTimeoutSeconds (IsLost станет true)
         bool WaitForFence(const VkFence& fence) const;
         EVK_NODISCARD bool IsLost() const noexcept { return m_isLost; }

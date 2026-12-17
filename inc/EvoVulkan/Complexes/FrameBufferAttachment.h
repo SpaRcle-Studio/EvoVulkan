@@ -18,7 +18,7 @@ namespace EvoVulkan::Complexes {
 
     public:
         /// Creates an image in the required layout and its view. Returns nullptr on failure
-        static Ptr Create(const Types::ImageCreateInfo& imageCreateInfo, VkImageLayout layout);
+        static Ptr Create(const Types::ImageCreateInfo& imageCreateInfo, VkImageLayout layout, Memory::UploadQueue* pUploadQueue);
 
         /// View of one layer of the image owned by another attachment. Returns nullptr on failure
         static Ptr CreateLayerView(const FrameBufferAttachment& imageArray, uint32_t layer);

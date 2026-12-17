@@ -3,6 +3,7 @@
 //
 
 #include <EvoVulkan/Complexes/FrameBufferAttachment.h>
+#include <EvoVulkan/Memory/UploadQueue.h>
 
 namespace EvoVulkan::Complexes {
     FrameBufferAttachment::~FrameBufferAttachment() {
@@ -16,7 +17,7 @@ namespace EvoVulkan::Complexes {
         }
     }
 
-    FrameBufferAttachment::Ptr FrameBufferAttachment::Create(const Types::ImageCreateInfo& imageCreateInfo, VkImageLayout layout) {
+    FrameBufferAttachment::Ptr FrameBufferAttachment::Create(const Types::ImageCreateInfo& imageCreateInfo, VkImageLayout layout, Memory::UploadQueue* pUploadQueue) {
         EVK_TRACY_ZONE;
 
         Ptr pAttachment = new FrameBufferAttachment();
@@ -28,13 +29,15 @@ namespace EvoVulkan::Complexes {
             return nullptr;
         }
 
-        if (!pAttachment->m_image.TransitionImageLayout(layout)) {
-            VK_ERROR("FrameBufferAttachment::Create() : failed to transition image layout!");
+        if (!pAttachment->CreateView(0, imageCreateInfo.arrayLayers > 1)) {
+            VK_ERROR("FrameBufferAttachment::Create() : failed to create image view!");
             return nullptr;
         }
 
-        if (!pAttachment->CreateView(0, imageCreateInfo.arrayLayers > 1)) {
-            VK_ERROR("FrameBufferAttachment::Create() : failed to create image view!");
+        /// after a submit of the transition the attachment can't be destroyed at once
+        if (!pAttachment->m_image.TransitionImageLayout(layout, pUploadQueue)) {
+            VK_ERROR("FrameBufferAttachment::Create() : failed to transition image layout!");
+            pUploadQueue->WaitIdle();
             return nullptr;
         }
 

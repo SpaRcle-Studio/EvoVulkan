@@ -6,6 +6,7 @@
 #define EVOVULKAN_VULKANKERNEL_H
 
 #include <EvoVulkan/Memory/Allocator.h>
+#include <EvoVulkan/Memory/UploadQueue.h>
 
 #include <EvoVulkan/Tools/VulkanTools.h>
 #include <EvoVulkan/Tools/VulkanInsert.h>
@@ -117,7 +118,7 @@ namespace EvoVulkan::Core {
         EVK_NODISCARD Types::Surface* GetSurface() const { return m_surface; }
         EVK_NODISCARD Types::RenderPass GetRenderPass() const noexcept { return m_renderPass; }
 
-        EVK_NODISCARD Types::CmdPool* GetCmdPool() const { return m_cmdPool; }
+        EVK_NODISCARD Memory::UploadQueue* GetUploadQueue() const { return m_pUploadQueue; }
         EVK_NODISCARD Types::CmdPool* GetResettableCmdPool() const { return m_resettableCmdPool; }
         EVK_NODISCARD Types::CmdPool* GetComputeCmdPool() const { return m_computeCmdPool; }
         EVK_NODISCARD Types::CmdPool* GetCurrentFrameCmdPool() const { return m_frameCmdPools[m_imageIndex]; }
@@ -192,7 +193,7 @@ namespace EvoVulkan::Core {
         Types::MultisampleTarget* m_multisample = nullptr;
         Core::DescriptorManager* m_descriptorManager = nullptr;
 
-        Types::CmdPool* m_cmdPool = nullptr;
+        Memory::UploadQueue* m_pUploadQueue = nullptr;
         Types::CmdPool* m_resettableCmdPool = nullptr;
         Types::CmdPool* m_computeCmdPool = nullptr;
         /// one pool for every swapchain image

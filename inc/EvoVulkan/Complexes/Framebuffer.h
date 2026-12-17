@@ -28,7 +28,7 @@ namespace EvoVulkan::Complexes {
     struct FrameBufferCreateInfo {
         Types::Device* pDevice = nullptr;
         Memory::Allocator* pAllocator = nullptr;
-        Types::CmdPool* pCmdPool = nullptr;
+        Memory::UploadQueue* pUploadQueue = nullptr;
         FrameBufferFeatures features;
         SR_UTILS_NS::Vector<VkFormat> colorFormats;
         uint32_t width = 0;
@@ -111,7 +111,7 @@ namespace EvoVulkan::Complexes {
     private:
         Types::Device* m_device = nullptr;
         Memory::Allocator* m_allocator = nullptr;
-        Types::CmdPool* m_cmdPool = nullptr;
+        Memory::UploadQueue* m_pUploadQueue = nullptr;
 
         FrameBufferFeatures m_features;
         SR_UTILS_NS::Vector<VkFormat> m_colorFormats;

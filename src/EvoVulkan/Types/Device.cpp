@@ -260,11 +260,6 @@ namespace EvoVulkan::Types {
         return VK_FORMAT_UNDEFINED;
     }
 
-    void Device::WaitGraphicsQueueIdle() const {
-        EVK_TRACY_ZONE;
-        vkQueueWaitIdle(m_familyQueues->GetGraphicsQueue());
-    }
-
     void Device::WaitQueuesIdle() const {
         EVK_TRACY_ZONE;
 

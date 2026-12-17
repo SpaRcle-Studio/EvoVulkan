@@ -60,8 +60,9 @@ namespace EvoVulkan::Tools {
 
     /// Compressed images and prepared mip chains end in SHADER_READ_ONLY_OPTIMAL, other images stay in TRANSFER_DST_OPTIMAL
     bool CopyBufferToImage(
-        Types::CmdBuffer* pCommandBuffer,
+        VkCommandBuffer commandBuffer,
         VkBuffer buffer,
+        VkDeviceSize bufferOffset,
         VkImage image,
         uint32_t width,
         uint32_t height,

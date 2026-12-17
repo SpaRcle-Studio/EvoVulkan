@@ -78,28 +78,6 @@ namespace EvoVulkan::Types {
         return true;
     }
 
-    bool VmaBuffer::Reserve(VkDeviceSize newSize) {
-        EVK_TRACY_ZONE;
-
-        if (newSize <= GetSize()) {
-            return m_buffer.m_allocation != VK_NULL_HANDLE;
-        }
-
-        Unmap();
-        m_allocator->FreeBuffer(m_buffer);
-        m_mapped = nullptr;
-        m_persistentMapped = false;
-
-        m_bufferCreateInfo.size = newSize;
-        if (!Allocate()) {
-            VK_ERROR("VmaBuffer::Reserve() : failed to allocate memory! Size: {}", newSize);
-            m_bufferCreateInfo.size = 0;
-            return false;
-        }
-
-        return true;
-    }
-
     bool VmaBuffer::CopyToDevice(const void* pData, uint64_t size, bool flush) {
         EVK_TRACY_ZONE;
 

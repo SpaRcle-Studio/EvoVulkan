@@ -13,8 +13,6 @@ namespace EvoVulkan::Memory {
 }
 
 namespace EvoVulkan::Types {
-    class CmdPool;
-
     class DLL_EVK_EXPORT MultisampleTarget : public Tools::NonCopyable {
         struct Target {
             Image m_image;
@@ -29,7 +27,6 @@ namespace EvoVulkan::Types {
         static MultisampleTarget* Create(
             Device* pDevice,
             Memory::Allocator* pAllocator,
-            CmdPool* pCmdPool,
             uint32_t width,
             uint32_t height,
             const SR_UTILS_NS::Vector<VkFormat>& formats,
@@ -57,7 +54,6 @@ namespace EvoVulkan::Types {
     private:
         Device* m_device = nullptr;
         Memory::Allocator* m_allocator = nullptr;
-        CmdPool* m_cmdPool = nullptr;
 
         VkFormat m_depthFormat = VK_FORMAT_UNDEFINED;
         VkImageAspectFlags m_depthAspect = 0;

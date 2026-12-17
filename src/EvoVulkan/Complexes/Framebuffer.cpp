@@ -3,6 +3,7 @@
 //
 
 #include <EvoVulkan/Complexes/Framebuffer.h>
+#include <EvoVulkan/Memory/UploadQueue.h>
 #include <EvoVulkan/Tools/VulkanTools.h>
 
 namespace EvoVulkan::Complexes {
@@ -25,7 +26,7 @@ namespace EvoVulkan::Complexes {
         auto&& pFrameBuffer = new FrameBuffer();
         pFrameBuffer->m_device = createInfo.pDevice;
         pFrameBuffer->m_allocator = createInfo.pAllocator;
-        pFrameBuffer->m_cmdPool = createInfo.pCmdPool;
+        pFrameBuffer->m_pUploadQueue = createInfo.pUploadQueue;
         pFrameBuffer->m_features = createInfo.features;
         pFrameBuffer->m_colorFormats = createInfo.colorFormats;
         pFrameBuffer->m_layersCount = createInfo.layersCount;
@@ -36,6 +37,7 @@ namespace EvoVulkan::Complexes {
 
         if (!pFrameBuffer->ReCreate(createInfo.width, createInfo.height)) {
             VK_ERROR("FrameBuffer::Create() : failed to re-create framebuffer!");
+            createInfo.pUploadQueue->WaitIdle();
             delete pFrameBuffer;
             return nullptr;
         }
@@ -212,6 +214,8 @@ namespace EvoVulkan::Complexes {
 
             if (!pLayer->Initialize(layerIndex, m_depthAttachment.Get()) || !pLayer->CreateVulkanFrameBuffer()) {
                 VK_ERROR("FrameBuffer::CreateLayers() : failed to initialize layer {}!", layerIndex);
+                /// attachments of the layer are destroyed with it
+                m_pUploadQueue->WaitIdle();
                 return false;
             }
 
@@ -224,7 +228,6 @@ namespace EvoVulkan::Complexes {
     Types::ImageCreateInfo FrameBuffer::GetImageCreateInfo(VkFormat format, VkImageUsageFlags usage, uint32_t arrayLayers) const {
         Types::ImageCreateInfo createInfo;
         createInfo.pAllocator = m_allocator;
-        createInfo.pPool = m_cmdPool;
         createInfo.width = m_width;
         createInfo.height = m_height;
         createInfo.format = format;
@@ -243,7 +246,8 @@ namespace EvoVulkan::Complexes {
         Types::ImageCreateInfo createInfo = GetImageCreateInfo(format, usage, arrayLayers);
         createInfo.sampleCount = static_cast<uint8_t>(Tools::Convert::SampleCountToInt(GetSampleCount()));
 
-        return FrameBufferAttachment::Create(createInfo, m_features.colorShaderRead ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        const VkImageLayout layout = m_features.colorShaderRead ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        return FrameBufferAttachment::Create(createInfo, layout, m_pUploadQueue);
     }
 
     FrameBuffer::Attachment FrameBuffer::CreateResolveAttachment(VkFormat format, uint32_t arrayLayers) const {
@@ -251,7 +255,7 @@ namespace EvoVulkan::Complexes {
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
             (m_features.colorTransferSrc ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
 
-        return FrameBufferAttachment::Create(GetImageCreateInfo(format, usage, arrayLayers), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        return FrameBufferAttachment::Create(GetImageCreateInfo(format, usage, arrayLayers), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, m_pUploadQueue);
     }
 
     FrameBuffer::Attachment FrameBuffer::CreateDepthAttachment(uint32_t arrayLayers) const {
@@ -265,7 +269,7 @@ namespace EvoVulkan::Complexes {
         createInfo.aspect = m_depthAspect;
         createInfo.sampleCount = static_cast<uint8_t>(Tools::Convert::SampleCountToInt(GetSampleCount()));
 
-        return FrameBufferAttachment::Create(createInfo, Tools::FindDepthFormatLayout(m_depthAspect, m_features.depthShaderRead));
+        return FrameBufferAttachment::Create(createInfo, Tools::FindDepthFormatLayout(m_depthAspect, m_features.depthShaderRead), m_pUploadQueue);
     }
 
     FrameBuffer::Attachment FrameBuffer::CreateDepthResolveAttachment(uint32_t arrayLayers) const {
@@ -274,7 +278,7 @@ namespace EvoVulkan::Complexes {
         Types::ImageCreateInfo createInfo = GetImageCreateInfo(m_depthFormat, usage, arrayLayers);
         createInfo.aspect = m_depthAspect;
 
-        return FrameBufferAttachment::Create(createInfo, Tools::FindDepthFormatLayout(m_depthAspect, true));
+        return FrameBufferAttachment::Create(createInfo, Tools::FindDepthFormatLayout(m_depthAspect, true), m_pUploadQueue);
     }
 
     Types::Texture* FrameBuffer::AllocateTextureReference(const FrameBufferAttachment* pAttachment) const {
@@ -285,7 +289,7 @@ namespace EvoVulkan::Complexes {
 
         pTexture->m_loadInfo.format = pAttachment->GetFormat();
         pTexture->m_loadInfo.pDevice = m_device;
-        pTexture->m_loadInfo.pPool = m_cmdPool;
+        pTexture->m_loadInfo.pUploadQueue = m_pUploadQueue;
         pTexture->m_loadInfo.pAllocator = m_allocator;
         pTexture->m_loadInfo.width = m_width;
         pTexture->m_loadInfo.height = m_height;

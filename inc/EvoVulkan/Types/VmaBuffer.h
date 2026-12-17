@@ -56,9 +56,6 @@ namespace EvoVulkan::Types {
 
         void SetDebugInfo(const VmaBufferDebugInfo& debugInfo) { m_debugInfo = debugInfo; }
 
-        /// The buffer only grows, its content is lost
-        bool Reserve(VkDeviceSize newSize);
-
         /// Zero size - the whole buffer
         bool CopyToDevice(const void* pData, uint64_t size = 0, bool flush = false);
         bool CopyFromDevice(void* pData, uint64_t size = 0);

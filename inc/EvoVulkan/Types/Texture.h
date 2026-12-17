@@ -12,16 +12,12 @@ namespace EvoVulkan::Complexes {
 }
 
 namespace EvoVulkan::Types {
-    class VmaBuffer;
     class Device;
-    class CmdPool;
-    class CmdBuffer;
 
     struct TextureLoadInfo {
         Device* pDevice = nullptr;
         Memory::Allocator* pAllocator = nullptr;
-        VmaBuffer* pStagingBuffer = nullptr;
-        CmdPool* pPool = nullptr;
+        Memory::UploadQueue* pUploadQueue = nullptr;
         VkFormat format = VK_FORMAT_UNDEFINED;
         uint32_t width = 0;
         uint32_t height = 0;
@@ -67,11 +63,11 @@ namespace EvoVulkan::Types {
         EVK_NODISCARD uint32_t GetHeight() const { return m_loadInfo.height; }
 
     private:
-        /// Pixels must already be in the staging buffer, layers go one after another
-        static Texture* CreateFromStaging(const TextureLoadInfo& info, VkImageViewType viewType, uint32_t layersCount);
+        /// The data of the image is divided equally between parts
+        static Texture* Create(const TextureLoadInfo& info, VkImageViewType viewType, uint32_t layersCount, std::span<const uint8_t* const> parts);
 
-        bool Create(VkImageViewType viewType, uint32_t layersCount);
-        bool Upload(uint32_t layersCount);
+        bool Init(VkImageViewType viewType, uint32_t layersCount, std::span<const uint8_t* const> parts);
+        bool Upload(uint32_t layersCount, std::span<const uint8_t* const> parts);
         void GenerateMipmaps(VkCommandBuffer commandBuffer, uint32_t layersCount) const;
 
     private:

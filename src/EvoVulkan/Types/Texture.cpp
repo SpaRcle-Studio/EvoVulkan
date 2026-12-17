@@ -4,7 +4,7 @@
 
 #include <EvoVulkan/Types/Texture.h>
 #include <EvoVulkan/Types/VmaBuffer.h>
-#include <EvoVulkan/Types/CmdBuffer.h>
+#include <EvoVulkan/Memory/UploadQueue.h>
 #include <EvoVulkan/Tools/VulkanTools.h>
 #include <EvoVulkan/Tools/VulkanInsert.h>
 
@@ -30,40 +30,25 @@ namespace EvoVulkan::Types {
     Texture* Texture::LoadCubeMap(TextureLoadInfo info, const std::array<const uint8_t*, 6>& sides) {
         EVK_TRACY_ZONE;
 
-        if (info.width == 0 || info.height == 0 || !info.pStagingBuffer) {
+        if (info.width == 0 || info.height == 0 || !info.pUploadQueue) {
             VK_ERROR("Texture::LoadCubeMap() : incorrect load info!");
             return nullptr;
         }
 
         VK_LOG("Texture::LoadCubeMap() : loading new cube map texture...\n\tWidth: {}\n\tHeight: {}", info.width, info.height);
 
-        const uint64_t sideSize = static_cast<uint64_t>(info.width) * info.height * 4;
-
         info.filter = VK_FILTER_LINEAR;
         info.cpuUsage = false;
         info.preparedMipChain = false;
-        info.imageSize = sideSize * sides.size();
+        info.imageSize = static_cast<uint64_t>(info.width) * info.height * 4 * sides.size();
 
-        auto&& pMapped = info.pStagingBuffer->Reserve(info.imageSize) ? static_cast<uint8_t*>(info.pStagingBuffer->MapData()) : nullptr;
-        if (!pMapped) {
-            VK_ERROR("Texture::LoadCubeMap() : failed to map memory!");
-            return nullptr;
-        }
-
-        for (uint32_t side = 0; side < sides.size(); ++side) {
-            memcpy(pMapped + sideSize * side, sides[side], sideSize);
-        }
-
-        info.pStagingBuffer->Flush(0, info.imageSize);
-        info.pStagingBuffer->Unmap();
-
-        return CreateFromStaging(info, VK_IMAGE_VIEW_TYPE_CUBE, static_cast<uint32_t>(sides.size()));
+        return Create(info, VK_IMAGE_VIEW_TYPE_CUBE, static_cast<uint32_t>(sides.size()), sides);
     }
 
     Texture* Texture::Load(TextureLoadInfo info, const uint8_t* pPixels) {
         EVK_TRACY_ZONE;
 
-        if (info.imageSize == 0 || info.width == 0 || info.height == 0 || !pPixels || !info.pStagingBuffer) {
+        if (info.imageSize == 0 || info.width == 0 || info.height == 0 || !pPixels || !info.pUploadQueue) {
             VK_HALT("Texture::Load() : incorrect load info!\n\tImage size: {}\n\tWidth: {}\n\tHeight: {}\n\tHas pixels: {}",
                 info.imageSize, info.width, info.height, pPixels != nullptr);
             return nullptr;
@@ -82,19 +67,15 @@ namespace EvoVulkan::Types {
         VK_LOG("Texture::Load() : loading new texture...\n\tWidth: {}\n\tHeight: {}\n\tMip levels: {}\n\tCPU usage: {}",
             info.width, info.height, info.mipLevels, info.cpuUsage);
 
-        if (!info.pStagingBuffer->Reserve(info.imageSize) || !info.pStagingBuffer->CopyToDevice(pPixels, info.imageSize, true)) {
-            VK_ERROR("Texture::Load() : failed to copy pixels to the staging buffer!");
-            return nullptr;
-        }
-
         const bool isArray = info.arrayLayers > 0;
-        return CreateFromStaging(info, isArray ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, isArray ? info.arrayLayers : 1);
+        const std::array parts = { pPixels };
+        return Create(info, isArray ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, isArray ? info.arrayLayers : 1, parts);
     }
 
-    Texture* Texture::CreateFromStaging(const TextureLoadInfo& info, VkImageViewType viewType, uint32_t layersCount) {
+    Texture* Texture::Create(const TextureLoadInfo& info, VkImageViewType viewType, uint32_t layersCount, std::span<const uint8_t* const> parts) {
         const uint32_t maxMipLevels = Tools::GetMaxMipLevels(EVK_MAX(info.width, info.height));
         if (info.mipLevels > maxMipLevels) {
-            VK_ERROR("Texture::CreateFromStaging() : requested mip levels ({}) is greater than maximum possible ({})!", info.mipLevels, maxMipLevels);
+            VK_ERROR("Texture::Create() : requested mip levels ({}) is greater than maximum possible ({})!", info.mipLevels, maxMipLevels);
             return nullptr;
         }
 
@@ -105,8 +86,10 @@ namespace EvoVulkan::Types {
             pTexture->m_loadInfo.mipLevels = maxMipLevels;
         }
 
-        if (!pTexture->Create(viewType, layersCount)) {
-            VK_ERROR("Texture::CreateFromStaging() : failed to create texture!");
+        if (!pTexture->Init(viewType, layersCount, parts)) {
+            VK_ERROR("Texture::Create() : failed to initialize texture!");
+            /// the image may already be used by the upload
+            info.pUploadQueue->WaitIdle();
             delete pTexture;
             return nullptr;
         }
@@ -114,12 +97,11 @@ namespace EvoVulkan::Types {
         return pTexture;
     }
 
-    bool Texture::Create(VkImageViewType viewType, uint32_t layersCount) {
+    bool Texture::Init(VkImageViewType viewType, uint32_t layersCount, std::span<const uint8_t* const> parts) {
         EVK_TRACY_ZONE;
 
         ImageCreateInfo imageCreateInfo;
         imageCreateInfo.pAllocator = m_loadInfo.pAllocator;
-        imageCreateInfo.pPool = m_loadInfo.pPool;
         imageCreateInfo.width = m_loadInfo.width;
         imageCreateInfo.height = m_loadInfo.height;
         imageCreateInfo.format = m_loadInfo.format;
@@ -131,12 +113,12 @@ namespace EvoVulkan::Types {
 
         m_image = Image::Create(imageCreateInfo);
         if (!m_image.Valid()) {
-            VK_ERROR("Texture::Create() : failed to create image!");
+            VK_ERROR("Texture::Init() : failed to create image!");
             return false;
         }
 
-        if (!Upload(layersCount)) {
-            VK_ERROR("Texture::Create() : failed to upload pixels!");
+        if (!Upload(layersCount, parts)) {
+            VK_ERROR("Texture::Init() : failed to upload pixels!");
             return false;
         }
 
@@ -154,15 +136,23 @@ namespace EvoVulkan::Types {
         return m_descriptor.imageView != VK_NULL_HANDLE && m_descriptor.sampler != VK_NULL_HANDLE;
     }
 
-    bool Texture::Upload(uint32_t layersCount) {
+    bool Texture::Upload(uint32_t layersCount, std::span<const uint8_t* const> parts) {
         EVK_TRACY_ZONE;
 
-        auto&& pCommandBuffer = CmdBuffer::BeginSingleTime(m_loadInfo.pDevice, m_loadInfo.pPool);
-        if (!pCommandBuffer) {
+        Memory::Upload upload;
+        if (!m_loadInfo.pUploadQueue->Begin(m_loadInfo.imageSize, upload)) {
             return false;
         }
 
-        m_image.TransitionImageLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, pCommandBuffer);
+        {
+            EVK_TRACY_ZONE_N("Copy to staging");
+            const uint64_t partSize = m_loadInfo.imageSize / parts.size();
+            for (uint32_t i = 0; i < parts.size(); ++i) {
+                memcpy(upload.pStaging + partSize * i, parts[i], partSize);
+            }
+        }
+
+        m_image.TransitionImageLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, upload.commandBuffer);
 
         const bool isMipChainPrepared = m_loadInfo.preparedMipChain || Tools::IsBlockCompressedFormat(m_loadInfo.format);
         bool result = true;
@@ -173,18 +163,18 @@ namespace EvoVulkan::Types {
             SR_UTILS_NS::Vector<VkBufferImageCopy> regions(layersCount);
             for (uint32_t layer = 0; layer < layersCount; ++layer) {
                 VkBufferImageCopy& region = regions[layer];
-                region.bufferOffset = layerSize * layer;
+                region.bufferOffset = upload.stagingOffset + layerSize * layer;
                 region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
                 region.imageSubresource.baseArrayLayer = layer;
                 region.imageSubresource.layerCount = 1;
                 region.imageExtent = { m_loadInfo.width, m_loadInfo.height, 1 };
             }
 
-            vkCmdCopyBufferToImage(*pCommandBuffer, *m_loadInfo.pStagingBuffer, m_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            vkCmdCopyBufferToImage(upload.commandBuffer, upload.stagingBuffer, m_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 static_cast<uint32_t>(regions.size()), regions.data());
         }
         else {
-            result = Tools::CopyBufferToImage(pCommandBuffer, *m_loadInfo.pStagingBuffer, m_image,
+            result = Tools::CopyBufferToImage(upload.commandBuffer, upload.stagingBuffer, upload.stagingOffset, m_image,
                 m_loadInfo.width, m_loadInfo.height, m_loadInfo.mipLevels, m_loadInfo.format, m_loadInfo.preparedMipChain);
         }
 
@@ -192,17 +182,14 @@ namespace EvoVulkan::Types {
             m_image.SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
         else if (m_loadInfo.mipLevels > 1) {
-            GenerateMipmaps(*pCommandBuffer, layersCount);
+            GenerateMipmaps(upload.commandBuffer, layersCount);
             m_image.SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
         else {
-            result &= m_image.TransitionImageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, pCommandBuffer);
+            result &= m_image.TransitionImageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, upload.commandBuffer);
         }
 
-        result &= pCommandBuffer->End();
-        delete pCommandBuffer;
-
-        return result;
+        return m_loadInfo.pUploadQueue->Submit() && result;
     }
 
     void Texture::GenerateMipmaps(VkCommandBuffer commandBuffer, uint32_t layersCount) const {
@@ -286,15 +273,15 @@ namespace EvoVulkan::Types {
             return { };
         }
 
-        auto&& pCommandBuffer = CmdBuffer::BeginSingleTime(m_loadInfo.pDevice, m_loadInfo.pPool);
-        if (!pCommandBuffer) {
-            VK_ERROR("Texture::GetPixel() : failed to create command buffer!");
+        Memory::Upload upload;
+        if (!m_loadInfo.pUploadQueue->Begin(0, upload)) {
+            VK_ERROR("Texture::GetPixel() : failed to begin commands!");
             delete pBuffer;
             return { };
         }
 
         const VkImageLayout layout = m_image.GetLayout();
-        m_image.TransitionImageLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, pCommandBuffer);
+        m_image.TransitionImageLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, upload.commandBuffer);
 
         VkBufferImageCopy region = {};
         region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -304,12 +291,13 @@ namespace EvoVulkan::Types {
 
         {
             EVK_TRACY_ZONE_N("vkCmdCopyImageToBuffer");
-            vkCmdCopyImageToBuffer(*pCommandBuffer, m_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *pBuffer, 1, &region);
+            vkCmdCopyImageToBuffer(upload.commandBuffer, m_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *pBuffer, 1, &region);
         }
 
-        m_image.TransitionImageLayout(layout, pCommandBuffer);
+        m_image.TransitionImageLayout(layout, upload.commandBuffer);
 
-        delete pCommandBuffer;
+        m_loadInfo.pUploadQueue->Submit();
+        m_loadInfo.pUploadQueue->WaitIdle();
 
         std::array<uint64_t, 4> values = { };
         std::array<uint8_t, 4 * sizeof(uint64_t)> data = { };

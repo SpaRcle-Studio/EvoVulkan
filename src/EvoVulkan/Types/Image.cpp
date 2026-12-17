@@ -3,7 +3,7 @@
 //
 
 #include <EvoVulkan/Types/Image.h>
-#include <EvoVulkan/Types/CmdBuffer.h>
+#include <EvoVulkan/Memory/UploadQueue.h>
 #include <EvoVulkan/Tools/VulkanTools.h>
 
 namespace EvoVulkan::Types {
@@ -83,24 +83,16 @@ namespace EvoVulkan::Types {
         return true;
     }
 
-    bool Image::TransitionImageLayout(VkImageLayout layout, CmdBuffer* pBuffer) const {
+    bool Image::TransitionImageLayout(VkImageLayout layout, Memory::UploadQueue* pUploadQueue) const {
         EVK_TRACY_ZONE;
 
-        if (pBuffer) {
-            if (!pBuffer->IsBegin() && !pBuffer->Begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)) {
-                return false;
-            }
-            return TransitionImageLayout(layout, static_cast<VkCommandBuffer>(*pBuffer));
-        }
-
-        auto&& pSingleTimeBuffer = CmdBuffer::BeginSingleTime(m_info.pAllocator->GetDevice(), m_info.pPool);
-        if (!pSingleTimeBuffer) {
+        Memory::Upload upload;
+        if (!pUploadQueue->Begin(0, upload)) {
             return false;
         }
 
-        const bool result = TransitionImageLayout(layout, static_cast<VkCommandBuffer>(*pSingleTimeBuffer));
-        delete pSingleTimeBuffer;
-        return result;
+        const bool isTransitioned = TransitionImageLayout(layout, upload.commandBuffer);
+        return pUploadQueue->Submit() && isTransitioned;
     }
 }
 

@@ -9,16 +9,12 @@
 
 namespace EvoVulkan::Memory {
     class Allocator;
+    class UploadQueue;
 }
 
 namespace EvoVulkan::Types {
-    class CmdBuffer;
-    class CmdPool;
-
     struct ImageCreateInfo {
         Memory::Allocator* pAllocator = nullptr;
-        /// for layout transitions without a command buffer
-        CmdPool* pPool = nullptr;
         uint32_t width = 0;
         uint32_t height = 0;
         uint32_t depth = 1;
@@ -63,8 +59,7 @@ namespace EvoVulkan::Types {
     public:
         static Image Create(const ImageCreateInfo& info);
 
-        /// Without a command buffer the transition is submitted and the graphics queue is waited
-        bool TransitionImageLayout(VkImageLayout layout, CmdBuffer* pBuffer = nullptr) const;
+        bool TransitionImageLayout(VkImageLayout layout, Memory::UploadQueue* pUploadQueue) const;
         bool TransitionImageLayout(VkImageLayout layout, VkCommandBuffer commandBuffer) const;
 
         void SetLayout(VkImageLayout layout) { m_layout = layout; }

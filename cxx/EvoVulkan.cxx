@@ -23,6 +23,7 @@
 #include "../src/EvoVulkan/Tools/VulkanHelper.cpp"
 
 #include "../src/EvoVulkan/Memory/Allocator.cpp"
+#include "../src/EvoVulkan/Memory/UploadQueue.cpp"
 
 #include "../src/EvoVulkan/Complexes/Framebuffer.cpp"
 #include "../src/EvoVulkan/Complexes/Shader.cpp"

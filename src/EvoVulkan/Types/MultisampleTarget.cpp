@@ -10,7 +10,6 @@ namespace EvoVulkan::Types {
     MultisampleTarget* MultisampleTarget::Create(
         Device* pDevice,
         Memory::Allocator* pAllocator,
-        CmdPool* pCmdPool,
         uint32_t width,
         uint32_t height,
         const SR_UTILS_NS::Vector<VkFormat>& formats,
@@ -23,7 +22,6 @@ namespace EvoVulkan::Types {
 
         pMultisample->m_device = pDevice;
         pMultisample->m_allocator = pAllocator;
-        pMultisample->m_cmdPool = pCmdPool;
         pMultisample->m_formats = formats;
         pMultisample->m_sampleCount = sampleCount == 0 ? pDevice->GetMSAASamplesCount() : sampleCount;
         pMultisample->m_depthAspect = depthAspect;
@@ -86,7 +84,6 @@ namespace EvoVulkan::Types {
     bool MultisampleTarget::CreateTarget(Target& target, VkFormat format, VkImageAspectFlags aspect, VkImageUsageFlags usage) const {
         ImageCreateInfo imageCreateInfo;
         imageCreateInfo.pAllocator = m_allocator;
-        imageCreateInfo.pPool = m_cmdPool;
         imageCreateInfo.width = m_width;
         imageCreateInfo.height = m_height;
         imageCreateInfo.aspect = aspect;

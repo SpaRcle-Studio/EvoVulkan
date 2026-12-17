@@ -448,21 +448,27 @@ namespace EvoVulkan::Tools {
         return device;
     }
 
-    bool CopyBufferToImage(Types::CmdBuffer* pCommandBuffer, VkBuffer buffer, VkImage image, uint32_t width, uint32_t height, uint32_t mips, VkFormat format, bool preparedMipChain) {
+    bool CopyBufferToImage(
+        VkCommandBuffer commandBuffer,
+        VkBuffer buffer,
+        VkDeviceSize bufferOffset,
+        VkImage image,
+        uint32_t width,
+        uint32_t height,
+        uint32_t mips,
+        VkFormat format,
+        bool preparedMipChain
+    ) {
         EVK_TRACY_ZONE;
 
-        if (!pCommandBuffer->IsBegin() && !pCommandBuffer->Begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)) {
-            VK_ERROR("Tools::CopyBufferToImage() : failed to begin command buffer!");
-            return false;
-        }
-
         VkBufferImageCopy region = {};
+        region.bufferOffset = bufferOffset;
         region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         region.imageSubresource.layerCount = 1;
 
         if (!preparedMipChain && !Tools::IsBlockCompressedFormat(format)) {
             region.imageExtent = { width, height, 1 };
-            vkCmdCopyBufferToImage(*pCommandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            vkCmdCopyBufferToImage(commandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
             return true;
         }
 
@@ -474,14 +480,14 @@ namespace EvoVulkan::Tools {
 
             region.imageSubresource.mipLevel = mip;
             region.imageExtent = { mipWidth, mipHeight, 1 };
-            vkCmdCopyBufferToImage(*pCommandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            vkCmdCopyBufferToImage(commandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
             const uint64_t blockColumns = (mipWidth + block.width - 1) / block.width;
             const uint64_t blockRows = (mipHeight + block.height - 1) / block.height;
             region.bufferOffset += blockColumns * blockRows * block.bytes;
         }
 
-        return TransitionImageLayoutEx(*pCommandBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mips, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+        return TransitionImageLayoutEx(commandBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mips, VK_IMAGE_ASPECT_COLOR_BIT, 1);
     }
 
     VkSampler CreateSampler(const Types::Device* pDevice, uint32_t mipLevels, VkFilter minFilter, VkFilter magFilter, VkSamplerAddressMode addressMode, VkCompareOp compareOp) {
