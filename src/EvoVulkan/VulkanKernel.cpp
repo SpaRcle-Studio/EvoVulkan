@@ -863,7 +863,7 @@ void EvoVulkan::Core::VulkanKernel::SetSize(uint32_t width, uint32_t height)  {
     const int32_t signedWidth = static_cast<int32_t>(width);
     const int32_t signedHeight = static_cast<int32_t>(height);
     if ((m_newWidth == signedWidth && m_newHeight == signedHeight) ||
-        (m_newWidth == -1 && m_newHeight == -1 && m_width == width && m_height == height)) {
+        (m_autoSwapChainResize && m_newWidth == -1 && m_newHeight == -1 && m_width == width && m_height == height)) {
         return;
     }
 
