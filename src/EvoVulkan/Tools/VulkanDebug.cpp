@@ -3,122 +3,57 @@
 //
 
 #include <EvoVulkan/Tools/VulkanDebug.h>
-#include <EvoVulkan/Tools/FileSystem.h>
 
 namespace EvoVulkan::Tools {
-    bool VkFunctionsHolder::Ready() const {
-        std::lock_guard lock(m_mutex);
+    namespace Details {
+        static thread_local LogLevel s_logLevel = LogLevel::Full;
+        static std::atomic<uint64_t> s_videoMemory = 0;
 
-        const bool debugFunctions = LogCallback && WarnCallback && ErrorCallback && GraphCallback && AssertCallback;
-        const bool fileSysFunctions = Delete && IsExists && CreateFolder && ExecuteCommand;
-        const bool hashFunctions = GetFileHash && ReadHash && WriteHash;
-        const bool shaderFunctions = CompileGLSLtoSPIRV && IsSupportGLSLang && WriteSPIRV && ReadSPIRV;
+        static uint64_t GetVideoMemoryMegabytes() {
+            return s_videoMemory.load(std::memory_order_relaxed) / 1024 / 1024;
+        }
+    }
 
-        if (debugFunctions && fileSysFunctions && hashFunctions && shaderFunctions) {
+    ValidationSettings& GetValidationSettings() {
+        static ValidationSettings settings;
+        return settings;
+    }
+
+    void SetLoggedVideoMemory(uint64_t bytes) {
+        Details::s_videoMemory.store(bytes, std::memory_order_relaxed);
+    }
+
+    LogLevel GetLogLevel() {
+        return Details::s_logLevel;
+    }
+
+    void SetLogLevel(LogLevel logLevel) {
+        Details::s_logLevel = logLevel;
+    }
+
+    void WriteLog(LogLevel logLevel, SR_UTILS_NS::StringView message) {
+        const uint64_t megabytes = Details::GetVideoMemoryMegabytes();
+
+        switch (logLevel) {
+            case LogLevel::Errors:
+                SR_VULKAN_ERROR("[{} MB] {}", megabytes, message);
+                break;
+            case LogLevel::Warns:
+                SR_WARN("[{} MB] {}", megabytes, message);
+                break;
+            case LogLevel::Graphical:
+                SR_VULKAN_MSG("[{} MB] {}", megabytes, message);
+                break;
+            default:
+                SR_VULKAN_LOG("[{} MB] {}", megabytes, message);
+                break;
+        }
+    }
+
+    bool WriteAssert(SR_UTILS_NS::StringView message) {
+        if (!IsLogEnabled(LogLevel::Asserts)) {
             return true;
         }
-
-        std::cerr << "Evo vulkan functions holder isn't initialized!\n"
-            << "\tDebug functions: " << (debugFunctions ? "OK" : "FAIL") << "\n"
-            << "\tFile-system functions: " << (fileSysFunctions ? "OK" : "FAIL") << "\n"
-            << "\tHash functions: " << (hashFunctions ? "OK" : "FAIL") << "\n"
-            << "\tShader functions: " << (shaderFunctions ? "OK" : "FAIL") << std::endl
-        ;
-
-        return false;
-    }
-
-    void VkFunctionsHolder::Error(const std::string &msg) {
-        std::lock_guard lock(m_mutex);
-
-        if (Ready() && (GetLogLevel() & static_cast<int>(LogLevel::Errors))) {
-            ErrorCallback(msg);
-        }
-    }
-
-    void VkFunctionsHolder::Warn(const std::string &msg) {
-        std::lock_guard lock(m_mutex);
-
-        if (Ready() && (GetLogLevel() & static_cast<int>(LogLevel::Warns))) {
-            WarnCallback(msg);
-        }
-    }
-
-    void VkFunctionsHolder::Log(const std::string &msg) {
-        std::lock_guard lock(m_mutex);
-
-        if (Ready() && (GetLogLevel() & static_cast<int>(LogLevel::Logs))) {
-            LogCallback(msg);
-        }
-    }
-
-    void VkFunctionsHolder::Graph(const std::string &msg) {
-        std::lock_guard lock(m_mutex);
-
-        if (Ready() && (GetLogLevel() & static_cast<int>(LogLevel::Graphical))) {
-            GraphCallback(msg);
-        }
-    }
-
-    bool VkFunctionsHolder::Assert(const std::string &msg) {
-        std::lock_guard lock(m_mutex);
-
-        if (Ready() && (GetLogLevel() & static_cast<int>(LogLevel::Asserts))) {
-            return AssertCallback(msg);
-        }
-
-        return true;
-    }
-
-    void VkFunctionsHolder::PushLogLevel(EvoVulkan::Tools::LogLevel logLevel) {
-        std::lock_guard lock(m_mutex);
-
-        if (m_logLevelStack.size() > 1024) {
-            VK_HALT("VkFunctionsHolder::PushLogLevel() : buffer overflow!");
-            return;
-        }
-
-        m_logLevelStack.push(logLevel);
-    }
-
-    void VkFunctionsHolder::PopLogLevel() {
-        std::lock_guard lock(m_mutex);
-
-        if (m_logLevelStack.empty()) {
-            return;
-        }
-
-        m_logLevelStack.pop();
-    }
-
-    LogLevelFlags VkFunctionsHolder::GetLogLevel() const {
-        std::lock_guard lock(m_mutex);
-
-        if (m_logLevelStack.empty()) {
-            return static_cast<LogLevelFlags>(LogLevel::Full);
-        }
-
-        return (LogLevelFlags) m_logLevelStack.top();
-    }
-
-    void VkFunctionsHolder::Reset() {
-        std::lock_guard lock(m_mutex);
-
-        ErrorCallback = nullptr;
-        LogCallback = nullptr;
-        GraphCallback = nullptr;
-        WarnCallback = nullptr;
-        AssertCallback = nullptr;
-        CompileGLSLtoSPIRV = nullptr;
-        WriteSPIRV = nullptr;
-        ReadSPIRV = nullptr;
-        IsSupportGLSLang = nullptr;
-        Delete = nullptr;
-        IsExists = nullptr;
-        CreateFolder = nullptr;
-        ExecuteCommand = nullptr;
-        GetFileHash = nullptr;
-        ReadHash = nullptr;
-        WriteHash = nullptr;
+        return SR_UTILS_NS::LogDetails::AssertFwd(SR_FORMAT("[{} MB] {}", Details::GetVideoMemoryMegabytes(), message).ToStringView());
     }
 }

@@ -9,45 +9,35 @@
 
 namespace EvoVulkan::Types {
     class DLL_EVK_EXPORT Instance : public IVkObject {
-        using StringVector = std::vector<const char*>;
     private:
         explicit Instance(uint32_t version)
-            : m_instance(VK_NULL_HANDLE)
-            , m_version(version)
-        { }
-
-        Instance()
-            : Instance(UINT32_MAX)
+            : m_version(version)
         { }
 
     public:
         ~Instance() override;
 
         static Instance* Create(
-                const std::string& appName,
-                const std::string& engineName,
-                std::set<std::string> supportedExtensions,
-                StringVector extensions,
-                const StringVector& layers,
-                bool gpuAssistEnabled,
-                bool validationLayersEnabled,
-                bool validationReportEnabled);
+            const SR_UTILS_NS::String& appName,
+            const SR_UTILS_NS::String& engineName,
+            SR_UTILS_NS::Vector<const char*> extensions,
+            const SR_UTILS_NS::Vector<const char*>& layers,
+            bool gpuAssistEnabled,
+            bool validationLayersEnabled,
+            bool validationReportEnabled
+        );
 
         operator VkInstance() const { return m_instance; }
 
     public:
-        EVK_NODISCARD uint32_t GetVersion() const;
-        EVK_NODISCARD bool IsReady() const override;
-        EVK_NODISCARD bool IsExtensionSupported(const std::string_view& extension) const;
-        EVK_NODISCARD bool IsExtensionEnabled(const std::string_view& extension) const;
+        EVK_NODISCARD uint32_t GetVersion() const { return m_version; }
+        EVK_NODISCARD bool IsReady() const override { return m_instance != VK_NULL_HANDLE; }
         EVK_NODISCARD bool IsValidationEnabled() const { return m_validationEnabled; }
 
     private:
-        std::set<std::string> m_supportedExtensions;
-        std::set<std::string> m_enabledExtensions;
-        VkInstance m_instance;
+        VkInstance m_instance = VK_NULL_HANDLE;
+        uint32_t m_version = 0;
         bool m_validationEnabled = false;
-        uint32_t m_version;
 
     };
 }

@@ -8,28 +8,23 @@
 #include <EvoVulkan/macros.h>
 
 namespace EvoVulkan::Tools {
-    DLL_EVK_EXPORT std::string ToLower(std::string str) noexcept;
-
     struct DeviceSelectionInfo {
         VkPhysicalDeviceType type = VK_PHYSICAL_DEVICE_TYPE_MAX_ENUM;
-        std::string name;
+        SR_UTILS_NS::String name;
         bool llvmPipe = false;
         uint32_t extensions = 0;
         uint64_t heapsSize = 0;
         VkPhysicalDevice device = VK_NULL_HANDLE;
     };
 
-    DLL_EVK_EXPORT std::string GetDeviceName(const VkPhysicalDevice& physicalDevice);
+    SR_UTILS_NS::String GetDeviceName(VkPhysicalDevice physicalDevice);
 
-    DLL_EVK_EXPORT bool IsDeviceSuitable(
-            const VkPhysicalDevice& physicalDevice,
-            const VkSurfaceKHR& surface,
-            const std::vector<const char*>& extensions);
+    /// surface may be VK_NULL_HANDLE
+    bool IsDeviceSuitable(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, const SR_UTILS_NS::Vector<const char*>& extensions);
 
-    DLL_EVK_EXPORT VkPhysicalDevice SelectBetterDevice(const std::vector<DeviceSelectionInfo>& devices);
-    DLL_EVK_EXPORT VkPhysicalDevice SelectBetterDeviceByProperties(const std::vector<DeviceSelectionInfo>& devices);
-    DLL_EVK_EXPORT DeviceSelectionInfo GetSelectionDeviceInfo(const VkPhysicalDevice& device);
-    DLL_EVK_EXPORT bool IsBetterThan(const VkPhysicalDevice& _new, const VkPhysicalDevice& _old);
+    DeviceSelectionInfo GetSelectionDeviceInfo(VkPhysicalDevice device);
+
+    VkPhysicalDevice SelectBetterDevice(const SR_UTILS_NS::Vector<DeviceSelectionInfo>& devices);
 }
 
 #endif //EVOVULKAN_DEVICETOOLS_H

@@ -4,14 +4,46 @@
 
 #include <EvoVulkan/Types/Device.h>
 
-#include <EvoVulkan/Tools/VulkanDebug.h>
-#include <EvoVulkan/Tools/FileSystem.h>
-#include <EvoVulkan/Tools/VulkanConverter.h>
+#include <EvoVulkan/Tools/VulkanTools.h>
 #include <EvoVulkan/Tools/DeviceTools.h>
-#include <EvoVulkan/Profile.h>
 
 namespace EvoVulkan::Types {
-    Device::Device(Instance *pInstance, FamilyQueues* pQueues, VkPhysicalDevice physicalDevice, VkDevice logicalDevice)
+    namespace Details {
+        static VkPhysicalDevice SelectPhysicalDevice(const EvoDeviceCreateInfo& info) {
+            const VkSurfaceKHR surface = info.pSurface ? static_cast<VkSurfaceKHR>(*info.pSurface) : VK_NULL_HANDLE;
+
+            SR_UTILS_NS::Vector<Tools::DeviceSelectionInfo> suitableDevices;
+            for (auto&& physicalDevice : Tools::GetAllDevices(*info.pInstance)) {
+                if (Tools::IsDeviceSuitable(physicalDevice, surface, info.extensions)) {
+                    suitableDevices.emplace_back(Tools::GetSelectionDeviceInfo(physicalDevice));
+                }
+                else {
+                    VK_WARN("Device::SelectPhysicalDevice() : device \"{}\" isn't suitable!", Tools::GetDeviceName(physicalDevice));
+                }
+            }
+
+            return Tools::SelectBetterDevice(suitableDevices);
+        }
+
+        /// gl_Layer and gl_ViewportIndex in a vertex shader
+        static bool IsShaderViewportIndexLayerSupported(VkPhysicalDevice physicalDevice) {
+            VkPhysicalDeviceVulkan12Features vulkan12Features = {};
+            vulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+
+            VkPhysicalDeviceFeatures2 features2 = {};
+            features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            features2.pNext = &vulkan12Features;
+            vkGetPhysicalDeviceFeatures2(physicalDevice, &features2);
+
+            return vulkan12Features.shaderOutputViewportIndex == VK_TRUE && vulkan12Features.shaderOutputLayer == VK_TRUE;
+        }
+
+        static SR_UTILS_NS::String AddressToString(uint64_t address) {
+            return SR_FORMAT("0x{:016X}", address);
+        }
+    }
+
+    Device::Device(Instance* pInstance, FamilyQueues* pQueues, VkPhysicalDevice physicalDevice, VkDevice logicalDevice)
         : m_instance(pInstance)
         , m_familyQueues(pQueues)
         , m_physicalDevice(physicalDevice)
@@ -21,206 +53,105 @@ namespace EvoVulkan::Types {
     Device::~Device() {
         VK_LOG("Device::Destroy() : destroying vulkan device...");
 
-	#if defined(EVO_VULKAN_TRACY_GPU_PROFILER)
-        if (m_logicalDevice) {
-            vkDeviceWaitIdle(m_logicalDevice);
-        }
+    #if defined(EVO_VULKAN_TRACY_GPU_PROFILER)
+        vkDeviceWaitIdle(m_logicalDevice);
 
         if (m_tracyVulkanCommandPool) {
             vkDestroyCommandPool(m_logicalDevice, m_tracyVulkanCommandPool, nullptr);
             m_tracyVulkanCommandPool = VK_NULL_HANDLE;
             m_tracyVulkanCommandBuffer = VK_NULL_HANDLE;
         }
-	#endif
+    #endif
 
-        if (m_familyQueues) {
-            delete m_familyQueues;
-            m_familyQueues = nullptr;
-        }
+        delete m_familyQueues;
+        m_familyQueues = nullptr;
 
-        if (m_logicalDevice) {
-            vkDestroyDevice(m_logicalDevice, nullptr);
-            m_logicalDevice = VK_NULL_HANDLE;
-        }
+        vkDestroyDevice(m_logicalDevice, nullptr);
+        m_logicalDevice = VK_NULL_HANDLE;
     }
 
     Device* Device::Create(EvoDeviceCreateInfo info) {
+        EVK_TRACY_ZONE;
         VK_GRAPH("Device::Create() : creating vulkan device...");
 
-        VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
-        VkDevice         logicalDevice  = VK_NULL_HANDLE;
-
-        //!=============================================================================================================
-
-        auto&& devices = Tools::GetAllDevices(*info.pInstance);
-        if (devices.empty()) {
-            VK_ERROR("Device::Create() : not found device with vulkan support!");
-            return nullptr;
-        }
-
-        for (const auto& device : devices) {
-            VK_LOG("Device::Create() : found device - " + Tools::GetDeviceName(device));
-        }
-
-        std::vector<Tools::DeviceSelectionInfo> deviceInfos;
-
-        for (auto&& physDev : devices) {
-            if (Tools::IsDeviceSuitable(physDev, info.pSurface ? (*info.pSurface) : VkSurfaceKHR(), info.extensions)) {
-                deviceInfos.emplace_back(Tools::GetSelectionDeviceInfo(physDev));
-            }
-            else {
-                VK_WARN("Device::Create() : device \"" + Tools::GetDeviceName(physDev) + "\" isn't suitable!");
-            }
-        }
-
-        physicalDevice = Tools::SelectBetterDevice(deviceInfos);
+        const VkPhysicalDevice physicalDevice = Details::SelectPhysicalDevice(info);
         if (physicalDevice == VK_NULL_HANDLE) {
-            std::string msg = std::string();
-
-            for (auto extension : info.extensions) {
-                msg += "\n\t";
-                msg += extension;
-            }
-
-            VK_ERROR("Device::Create() : not found suitable device! \nExtensions: " + msg);
-
+            VK_ERROR("Device::Create() : not found suitable device!");
             return nullptr;
         }
-        else {
-            VK_LOG("Device::Create() : choosing \"" + Tools::GetDeviceName(physicalDevice) + "\" device.");
-        }
 
-        if (Tools::GetDeviceName(physicalDevice).find("llvmpipe") != std::string::npos) {
+        const SR_UTILS_NS::String deviceName = Tools::GetDeviceName(physicalDevice);
+        VK_LOG("Device::Create() : choosing \"{}\" device.", deviceName);
+
+        if (deviceName.contains("llvmpipe")) {
             VK_WARN("Device::Create() : llvmpipe is chosen!"
-                    "\n\tMake sure you have proper video drivers installed and that your GPU supports Vulkan!"
+                "\n\tMake sure you have proper video drivers installed and that your GPU supports Vulkan!"
             );
         }
 
-        auto&& supportedExtensions = Tools::GetSupportedDeviceExtensions(physicalDevice);
-        VK_LOG("Device::Create() : supported device extensions count: " + std::to_string(supportedExtensions.size()));
+        const auto supportedExtensions = Tools::GetSupportedDeviceExtensions(physicalDevice);
 
-        std::string supportedExtMsg = "Device::Create() : supported device extensions:";
+        SR_UTILS_NS::String supportedExtensionsLog;
         for (auto&& extension : supportedExtensions) {
-            supportedExtMsg.append("\n\t").append(extension);
+            supportedExtensionsLog.append("\n\t").append(extension.extensionName);
         }
-        VK_LOG(supportedExtMsg);
+        VK_LOG("Device::Create() : {} supported device extensions:{}", supportedExtensions.size(), supportedExtensionsLog);
 
-        if (Tools::IsExtensionSupported(physicalDevice, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
-            info.extensions.emplace_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-        }
-        else {
-            VK_ERROR("Device::Create() : device not support's extension \"" + std::string(VK_KHR_SWAPCHAIN_EXTENSION_NAME) + "\", rendering impossible!");
+        if (!Tools::IsExtensionSupported(supportedExtensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+            VK_ERROR("Device::Create() : device doesn't support extension \"{}\", rendering impossible!", VK_KHR_SWAPCHAIN_EXTENSION_NAME);
             return nullptr;
         }
+        info.extensions.emplace_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
-        const bool deviceFaultExtensionSupported = Tools::IsExtensionSupported(physicalDevice, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
-        if (deviceFaultExtensionSupported) {
+        const bool isDeviceFaultSupported = Tools::IsExtensionSupported(supportedExtensions, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+        if (isDeviceFaultSupported) {
             info.extensions.emplace_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
-            VK_LOG("Device::Create() : device fault extension is supported and enabled!");
-        }
-        else {
-            VK_LOG("Device::Create() : device fault extension is not supported!");
         }
 
-        bool shaderViewportIndexLayerSupported = true;
+        const bool isShaderViewportIndexLayerSupported = Details::IsShaderViewportIndexLayerSupported(physicalDevice);
 
-        /// Enabled by default in Vulkan 1.2+
-        {
-            VkPhysicalDeviceVulkan12Features supported12Features = {};
-            supported12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-
-            VkPhysicalDeviceFeatures2 feat2 = {};
-            feat2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-            feat2.pNext = &supported12Features;
-            vkGetPhysicalDeviceFeatures2(physicalDevice, &feat2);
-
-            const bool supportsShaderViewport = supported12Features.shaderOutputViewportIndex == VK_TRUE && supported12Features.shaderOutputLayer == VK_TRUE;
-            const bool isExtensionEnabled = info.pInstance->GetVersion() >= VK_API_VERSION_1_2 || Tools::IsExtensionSupported(physicalDevice, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME);
-
-            if (supportsShaderViewport && isExtensionEnabled) {
-                if (info.pInstance->GetVersion() < VK_API_VERSION_1_2) {
-                    info.extensions.emplace_back(VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME);
-                    VK_LOG("Device::Create() : enabled extension " + std::string(VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME));
-                }
-                else {
-                    VK_LOG("Device::Create() : shader viewport index and layer features are supported and enabled by default in Vulkan 1.2+");
-                }
-                shaderViewportIndexLayerSupported = true;
-            }
-            else {
-                VK_LOG("Device::Create() : extension " + std::string(VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME) + " is not supported!");
-                shaderViewportIndexLayerSupported = false;
-            }
-        }
-
-        if (Tools::IsExtensionSupported(physicalDevice, VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME)) {
+        const bool isRayTracingSupported = Tools::IsExtensionSupported(supportedExtensions, VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+        if (info.rayTracing && isRayTracingSupported) {
             info.extensions.emplace_back(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
             info.extensions.emplace_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
             info.extensions.emplace_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
         }
 
-        if (info.dynamicRendering && Tools::IsExtensionSupported(physicalDevice, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) {
+        const bool isDynamicRenderingSupported = Tools::IsExtensionSupported(supportedExtensions, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+        if (info.dynamicRendering && isDynamicRenderingSupported) {
             info.extensions.emplace_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
-            VK_LOG("Device::Create() : dynamic rendering is supported and enabled!");
-        }
-        else if (info.dynamicRendering) {
-            VK_INFO("Device::Create() : dynamic rendering is not supported but requested!");
-            info.dynamicRendering = false;
-        }
-        else {
-            VK_LOG("Device::Create() : dynamic rendering is not requested.");
         }
 
-        FamilyQueues* pQueues = FamilyQueues::Find(physicalDevice, info.pSurface);
+        VK_LOG("Device::Create() : device features:"
+            "\n\tDevice fault: {}"
+            "\n\tShader viewport index and layer: {}"
+            "\n\tRay tracing: {} (requested: {})"
+            "\n\tDynamic rendering: {} (requested: {})",
+            isDeviceFaultSupported,
+            isShaderViewportIndexLayerSupported,
+            isRayTracingSupported, info.rayTracing,
+            isDynamicRenderingSupported, info.dynamicRendering
+        );
 
-        if (!pQueues) {
+        info.rayTracing &= isRayTracingSupported;
+        info.dynamicRendering &= isDynamicRenderingSupported;
+
+        auto&& pQueues = FamilyQueues::Find(physicalDevice, info.pSurface);
+        if (!pQueues || !pQueues->IsComplete()) {
             VK_ERROR("Device::Create() : failed to find family queues!");
-            return nullptr;
-        }
-
-        if (!pQueues->IsComplete()) {
-            VK_ERROR("Device::Create() : family queues isn't complete!");
             delete pQueues;
             return nullptr;
         }
 
-        //!=============================================================================================================
-
-        VkPhysicalDeviceLineRasterizationFeaturesEXT lineRasterizationFeaturesExt = {};
-        lineRasterizationFeaturesExt.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
-        lineRasterizationFeaturesExt.pNext = nullptr;
-
-        VkPhysicalDeviceFeatures2 deviceFeatures2 = {};
-        deviceFeatures2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-        deviceFeatures2.pNext = &lineRasterizationFeaturesExt;
-
-        vkGetPhysicalDeviceFeatures2(physicalDevice, &deviceFeatures2);
-
-        VK_LOG(std::string("Device::Create() : VkPhysicalDeviceLineRasterizationFeaturesEXT: ")
-           .append("\n\trectangularLines = ").append(lineRasterizationFeaturesExt.rectangularLines ? "True" : "False")
-           .append("\n\tbresenhamLines = ").append(lineRasterizationFeaturesExt.bresenhamLines ? "True" : "False")
-           .append("\n\tsmoothLines = ").append(lineRasterizationFeaturesExt.smoothLines ? "True" : "False")
-           .append("\n\tstippledRectangularLines = ").append(lineRasterizationFeaturesExt.stippledRectangularLines ? "True" : "False")
-           .append("\n\tstippledBresenhamLines = ").append(lineRasterizationFeaturesExt.stippledBresenhamLines ? "True" : "False")
-           .append("\n\tstippledSmoothLines = ").append(lineRasterizationFeaturesExt.stippledSmoothLines ? "True" : "False")
-        );
-
-        //!=============================================================================================================
-
-        //deviceFeatures.fillModeNonSolid  = true;
-        //deviceFeatures.samplerAnisotropy = true;
-        //deviceFeatures.textureCompressionBC       = true;
-        ////deviceFeatures.textureCompressionETC2     = true;
-        ////deviceFeatures.textureCompressionASTC_LDR = true;
-
-        logicalDevice = Tools::CreateLogicalDevice(
-            info.pInstance,
+        const VkDevice logicalDevice = Tools::CreateLogicalDevice(
             physicalDevice,
             pQueues,
             info.extensions,
             info.validationLayers,
             info.dynamicRendering,
-            shaderViewportIndexLayerSupported);
+            isShaderViewportIndexLayerSupported,
+            isDeviceFaultSupported
+        );
 
         if (logicalDevice == VK_NULL_HANDLE) {
             VK_ERROR("Device::Create() : failed create logical device!");
@@ -228,57 +159,12 @@ namespace EvoVulkan::Types {
             return nullptr;
         }
 
-        if (!pQueues->Initialize(logicalDevice)) {
-            vkDestroyDevice(logicalDevice, nullptr);
-            delete pQueues;
-            return nullptr;
-        }
-
-	#if defined(EVO_VULKAN_TRACY_GPU_PROFILER) && defined(EVO_VULKAN_TRACY_PROFILER)
-        VkCommandPoolCreateInfo tracyCommandPoolInfo = {};
-        tracyCommandPoolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-        tracyCommandPoolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        tracyCommandPoolInfo.queueFamilyIndex = static_cast<uint32_t>(pQueues->GetGraphicsIndex());
-
-        VkCommandPool tracyCommandPool = VK_NULL_HANDLE;
-        VkCommandBuffer tracyCommandBuffer = VK_NULL_HANDLE;
-        VkCommandBufferAllocateInfo tracyCommandBufferInfo = {};
-        tracyCommandBufferInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        tracyCommandBufferInfo.commandPool = tracyCommandPool;
-        tracyCommandBufferInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        tracyCommandBufferInfo.commandBufferCount = 1;
-
-        if (vkCreateCommandPool(logicalDevice, &tracyCommandPoolInfo, nullptr, &tracyCommandPool) != VK_SUCCESS) {
-            VK_ERROR("Device::Create() : failed to create Tracy Vulkan command pool!");
-            vkDestroyDevice(logicalDevice, nullptr);
-            delete pQueues;
-            return nullptr;
-        }
-
-        tracyCommandBufferInfo.commandPool = tracyCommandPool;
-        if (vkAllocateCommandBuffers(logicalDevice, &tracyCommandBufferInfo, &tracyCommandBuffer) != VK_SUCCESS) {
-            VK_ERROR("Device::Create() : failed to allocate Tracy Vulkan command buffer!");
-            vkDestroyCommandPool(logicalDevice, tracyCommandPool, nullptr);
-            vkDestroyDevice(logicalDevice, nullptr);
-            delete pQueues;
-            return nullptr;
-        }
-
-	#endif
         auto&& pDevice = new Device(info.pInstance, pQueues, physicalDevice, logicalDevice);
+        pDevice->m_deviceName = deviceName;
+        pDevice->m_shaderViewportIndexLayerSupported = isShaderViewportIndexLayerSupported;
+        pDevice->m_deviceFaultExtensionSupported = isDeviceFaultSupported;
 
-	#if defined(EVO_VULKAN_TRACY_GPU_PROFILER) && defined(EVO_VULKAN_TRACY_PROFILER)
-        pDevice->m_tracyVulkanCommandPool = tracyCommandPool;
-        pDevice->m_tracyVulkanCommandBuffer = tracyCommandBuffer;
-	#endif
-
-        pDevice->m_dynamicRenderingSupport = info.dynamicRendering;
-        pDevice->m_shaderViewportIndexLayerSupported = shaderViewportIndexLayerSupported;
-        pDevice->m_deviceFaultExtensionSupported = deviceFaultExtensionSupported;
-        pDevice->m_deviceFeatures2 = deviceFeatures2;
-        pDevice->CheckRayTracing(info.rayTracing);
-
-        if (!pDevice->Initialize(info.enableSampleShading, info.multisampling, 64)) {
+        if (!pDevice->Initialize(info)) {
             VK_ERROR("Device::Create() : failed to initialize device!");
             delete pDevice;
             return nullptr;
@@ -289,217 +175,103 @@ namespace EvoVulkan::Types {
         return pDevice;
     }
 
-    bool Device::Initialize(bool enableSampleShading, bool multisampling, uint32_t sampleCount) {
-        m_enableSampleShading = enableSampleShading;
-        m_multisampling = multisampling;
+    bool Device::Initialize(const EvoDeviceCreateInfo& info) {
+        if (!m_familyQueues->Initialize(m_logicalDevice)) {
+            VK_ERROR("Device::Initialize() : failed to initialize family queues!");
+            return false;
+        }
 
-        /// Gather physical device memory properties
-        vkGetPhysicalDeviceMemoryProperties(m_physicalDevice, &m_memoryProperties);
+        if (!CreateTracyCommandBuffer()) {
+            VK_ERROR("Device::Initialize() : failed to create Tracy command buffer!");
+            return false;
+        }
 
-        m_enableSamplerAnisotropy = m_deviceFeatures2.features.samplerAnisotropy;
+        m_rayTracingSupported = info.rayTracing;
+        m_dynamicRenderingSupport = info.dynamicRendering;
 
-        m_maxSamplerAnisotropy = Tools::GetMaxSamplerAnisotropy(m_physicalDevice);
-        m_deviceName = Tools::GetDeviceName(m_physicalDevice);
+        vkGetPhysicalDeviceFeatures(m_physicalDevice, &m_features);
 
-        /// device->m_maxCountMSAASamples = calculate...
-        if (m_multisampling) {
-            VK_LOG("Device::Initialize() : multisampling is required...");
+        m_maxSamplerAnisotropy = Tools::GetDeviceProperties(m_physicalDevice).limits.maxSamplerAnisotropy;
+        m_maxSampleCount = info.multisampling ? Tools::GetMaxUsableSampleCount(m_physicalDevice) : VK_SAMPLE_COUNT_1_BIT;
 
-            if (sampleCount <= 0) {
-                m_maxCountMSAASamples = Tools::GetMaxUsableSampleCount(m_physicalDevice);
-            }
-            else {
-                auto&& maxSampleCount = Tools::Convert::SampleCountToInt(Tools::GetMaxUsableSampleCount(m_physicalDevice));
-                if (sampleCount > maxSampleCount) {
-                    m_maxCountMSAASamples = Tools::Convert::IntToSampleCount(maxSampleCount);
-                    VK_LOG("Device::Initialize() : sample count is " + std::to_string(sampleCount) + ", but max sample count is " + std::to_string(maxSampleCount));
-                    if (m_maxCountMSAASamples == VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM) {
-                        VK_ERROR("Device::Initialize() : incorrect truncated sample count! Count: " + std::to_string(sampleCount));
-                        return false;
-                    }
-                }
-                else {
-                    m_maxCountMSAASamples = Tools::Convert::IntToSampleCount(sampleCount);
-                    if (m_maxCountMSAASamples == VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM) {
-                        VK_ERROR("Device::Initialize() : incorrect sample count! Count: " + std::to_string(sampleCount));
-                        return false;
-                    }
-                }
-            }
+        m_depthFormat = FindDepthFormat();
+        if (m_depthFormat == VK_FORMAT_UNDEFINED) {
+            VK_ERROR("Device::Initialize() : could not find a supported depth format!");
+            return false;
         }
 
         return true;
     }
 
+    bool Device::CreateTracyCommandBuffer() {
+    #if defined(EVO_VULKAN_TRACY_GPU_PROFILER)
+        VkCommandPoolCreateInfo poolCreateInfo = {};
+        poolCreateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        poolCreateInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        poolCreateInfo.queueFamilyIndex = static_cast<uint32_t>(m_familyQueues->GetGraphicsIndex());
+
+        if (vkCreateCommandPool(m_logicalDevice, &poolCreateInfo, nullptr, &m_tracyVulkanCommandPool) != VK_SUCCESS) {
+            VK_ERROR("Device::CreateTracyCommandBuffer() : failed to create command pool!");
+            return false;
+        }
+
+        m_tracyVulkanCommandBuffer = Tools::AllocateCommandBuffer(
+            m_logicalDevice,
+            Tools::Initializers::CommandBufferAllocateInfo(m_tracyVulkanCommandPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1)
+        );
+
+        return m_tracyVulkanCommandBuffer != VK_NULL_HANDLE;
+    #else
+        return true;
+    #endif
+    }
+
     bool Device::IsReady() const {
-        return m_logicalDevice &&
-               m_physicalDevice &&
-               m_familyQueues &&
-               m_familyQueues->IsReady();
-    }
-
-    FamilyQueues* Device::GetQueues() const {
-        return m_familyQueues;
-    }
-
-    uint32_t Device::GetMemoryType(
-            uint32_t typeBits,
-            VkMemoryPropertyFlags properties,
-            VkBool32 *memTypeFound) const
-    {
-        for (uint32_t i = 0; i < m_memoryProperties.memoryTypeCount; ++i) {
-            if ((typeBits & 1) == 1) {
-                if ((m_memoryProperties.memoryTypes[i].propertyFlags & properties) == properties) {
-                    if (memTypeFound) {
-                        *memTypeFound = true;
-                    }
-                    return i;
-                }
-            }
-            typeBits >>= 1;
-        }
-
-        if (memTypeFound) {
-            *memTypeFound = false;
-            return 0;
-        }
-
-        VK_ERROR("Device::GetMemoryType() : could not find a matching memory type!");
-
-        return UINT32_MAX;
-    }
-
-    bool Device::IsSupportLinearBlitting(const VkFormat& imageFormat) const {
-        EVK_TRACY_ZONE;
-        /// Check if image format supports linear blitting
-        VkFormatProperties formatProperties;
-        vkGetPhysicalDeviceFormatProperties(m_physicalDevice, imageFormat, &formatProperties);
-
-        return (formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
-    }
-
-    VkCommandPool Device::CreateCommandPool(VkCommandPoolCreateFlags flagBits) const {
-        VkCommandPoolCreateInfo commandPoolCreateInfo = {
-                VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-                nullptr,
-                flagBits,
-                static_cast<uint32_t>(GetQueues()->GetGraphicsIndex())
-            };
-
-        VkCommandPool cmdPool = VK_NULL_HANDLE;
-        if (vkCreateCommandPool(*this, &commandPoolCreateInfo, nullptr, &cmdPool) != VK_SUCCESS) {
-            VK_ERROR("Device::CreateCommandPool() : failed to create command pool!");
-            return VK_NULL_HANDLE;
-        }
-
-        return cmdPool;
+        return m_logicalDevice && m_physicalDevice && m_familyQueues && m_familyQueues->IsReady();
     }
 
     uint8_t Device::GetMSAASamplesCount() const {
-        return Tools::Convert::SampleCountToInt(m_maxCountMSAASamples);
+        return static_cast<uint8_t>(Tools::Convert::SampleCountToInt(m_maxSampleCount));
     }
 
-    bool Device::IsExtensionSupported(const std::string& extension) const {
-        return Tools::IsExtensionSupported(m_physicalDevice, extension);
+    bool Device::IsSupportLinearBlitting(VkFormat imageFormat) const {
+        EVK_TRACY_ZONE;
+
+        VkFormatProperties formatProperties = {};
+        vkGetPhysicalDeviceFormatProperties(m_physicalDevice, imageFormat, &formatProperties);
+
+        return (formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
     }
 
-    void Device::CheckRayTracing(bool isRequested) {
-        const bool isRayTraceSupport = IsExtensionSupported(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
-
-        if (isRequested) {
-            if (isRayTraceSupport) {
-                VK_LOG("Device::CheckRayTracing() : ray-tracing was requested and is supported!");
-
-                m_RTProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR;
-                m_RTProps.pNext = nullptr;
-                m_RTProps.maxRayRecursionDepth = 0;
-                /// m_RTProps.shaderHeaderSize = 0;
-
-                VkPhysicalDeviceProperties2 devProps;
-                devProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-                devProps.pNext = &m_RTProps;
-                devProps.properties = { };
-
-                vkGetPhysicalDeviceProperties2(m_physicalDevice, &devProps);
-
-                VK_LOG(std::string("Device::CheckRayTracing() : VkPhysicalDeviceRayTracingPipelinePropertiesKHR: ")
-                   .append("\n\tshaderGroupHandleSize = " + std::to_string(m_RTProps.shaderGroupHandleSize))
-                   .append("\n\tmaxRayRecursionDepth = " + std::to_string(m_RTProps.maxRayRecursionDepth))
-                   .append("\n\tmaxShaderGroupStride = " + std::to_string(m_RTProps.maxShaderGroupStride))
-                   .append("\n\tshaderGroupBaseAlignment = " + std::to_string(m_RTProps.shaderGroupBaseAlignment))
-                   .append("\n\tshaderGroupHandleCaptureReplaySize = " + std::to_string(m_RTProps.shaderGroupHandleCaptureReplaySize))
-                   .append("\n\tmaxRayDispatchInvocationCount = " + std::to_string(m_RTProps.maxRayDispatchInvocationCount))
-                   .append("\n\tshaderGroupHandleAlignment = " + std::to_string(m_RTProps.shaderGroupHandleAlignment))
-                   .append("\n\tmaxRayHitAttributeSize = " + std::to_string(m_RTProps.maxRayHitAttributeSize))
-                );
-
-                m_rayTracingSupported = true;
-            }
-            else {
-                VK_LOG("Device::CheckRayTracing() : ray-tracing was requested but is not supported!");
+    VkFormat Device::FindDepthFormat() const {
+        for (const auto format : {
+            VK_FORMAT_D32_SFLOAT_S8_UINT,
+            VK_FORMAT_D32_SFLOAT,
+            VK_FORMAT_D24_UNORM_S8_UINT,
+            VK_FORMAT_D16_UNORM_S8_UINT,
+            VK_FORMAT_D16_UNORM
+        }) {
+            VkFormatProperties formatProperties = {};
+            vkGetPhysicalDeviceFormatProperties(m_physicalDevice, format, &formatProperties);
+            if (formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+                return format;
             }
         }
-        else {
-            if (isRayTraceSupport) {
-                VK_LOG("Device::CheckRayTracing() : ray-tracing is supported!");
-            }
-            else {
-                VK_LOG("Device::CheckRayTracing() : ray-tracing is not supported!");
-            }
-        }
-    }
-
-    VkFormat Device::GetDepthFormat() const {
-        VkFormat depthFormat = VK_FORMAT_UNDEFINED;
-
-        //! Find supported depth format
-        //! We prefer 24 bits of depth and 8 bits of stencil, but that may not be supported by all implementations
-        //std::vector<VkFormat> depthFormats = { VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D16_UNORM_S8_UINT, VK_FORMAT_D16_UNORM };
-
-        std::vector<VkFormat> depthFormats = {
-                VK_FORMAT_D32_SFLOAT_S8_UINT,
-                VK_FORMAT_D32_SFLOAT,
-                VK_FORMAT_D24_UNORM_S8_UINT,
-                VK_FORMAT_D16_UNORM_S8_UINT,
-                VK_FORMAT_D16_UNORM
-        };
-
-        for (auto& format : depthFormats) {
-            VkFormatProperties formatProps;
-            vkGetPhysicalDeviceFormatProperties(m_physicalDevice, format, &formatProps);
-            //! Format must support depth stencil attachment for optimal tiling
-            if (formatProps.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
-                depthFormat = format;
-                break;
-            }
-        }
-
-        return depthFormat;
+        return VK_FORMAT_UNDEFINED;
     }
 
     void Device::WaitGraphicsQueueIdle() const {
         EVK_TRACY_ZONE;
-
-        if (auto&& pQueues = GetQueues()) {
-            if (auto&& pGraphicsQueue = pQueues->GetGraphicsQueue()) {
-                vkQueueWaitIdle(pGraphicsQueue);
-            }
-        }
+        vkQueueWaitIdle(m_familyQueues->GetGraphicsQueue());
     }
 
     void Device::WaitQueuesIdle() const {
         EVK_TRACY_ZONE;
 
-        if (!m_familyQueues) {
-            return;
-        }
-
-        if (auto&& pQueue = m_familyQueues->GetGraphicsQueue()) {
-            vkQueueWaitIdle(pQueue);
-        }
-
-        if (auto&& pQueue = m_familyQueues->GetPresentQueue()) {
-            vkQueueWaitIdle(pQueue);
+        for (const auto queue : { m_familyQueues->GetGraphicsQueue(), m_familyQueues->GetComputeQueue(), m_familyQueues->GetPresentQueue() }) {
+            if (queue) {
+                vkQueueWaitIdle(queue);
+            }
         }
     }
 
@@ -515,10 +287,10 @@ namespace EvoVulkan::Types {
         }
 
         if (result == VK_TIMEOUT) {
-            VK_ERROR("Device::WaitForFence() : GPU does not respond for " + std::to_string(FenceTimeoutSeconds) + " seconds!");
+            VK_ERROR("Device::WaitForFence() : GPU does not respond for {} seconds!", FenceTimeoutSeconds);
         }
         else {
-            VK_ERROR("Device::WaitForFence() : failed to wait for fence! Reason: " + Tools::Convert::result_to_description(result));
+            VK_ERROR("Device::WaitForFence() : failed to wait for fence! Reason: {}", Tools::Convert::result_to_description(result));
         }
 
         OnDeviceLost();
@@ -533,79 +305,74 @@ namespace EvoVulkan::Types {
 
         VK_ERROR("Device::OnDeviceLost() : device is lost!");
 
-        if (!m_deviceFaultExtensionSupported) {
-            VK_LOG("Device::OnDeviceLost() : device fault extension is not supported, cannot get device fault info!");
-            return;
+        if (m_deviceFaultExtensionSupported) {
+            LogDeviceFault();
         }
+        else {
+            VK_LOG("Device::OnDeviceLost() : device fault extension is not supported, cannot get device fault info!");
+        }
+    }
 
-        auto pVkGetDeviceFaultInfoEXT = (PFN_vkGetDeviceFaultInfoEXT)vkGetDeviceProcAddr(m_logicalDevice, "vkGetDeviceFaultInfoEXT");
-        if (!pVkGetDeviceFaultInfoEXT) {
-            VK_ERROR("Device::OnDeviceLost() : failed to get vkGetDeviceFaultInfoEXT function pointer!");
+    void Device::LogDeviceFault() const {
+        const auto pGetDeviceFaultInfo = reinterpret_cast<PFN_vkGetDeviceFaultInfoEXT>(vkGetDeviceProcAddr(m_logicalDevice, "vkGetDeviceFaultInfoEXT"));
+        if (!pGetDeviceFaultInfo) {
+            VK_ERROR("Device::LogDeviceFault() : failed to get vkGetDeviceFaultInfoEXT function pointer!");
             return;
         }
 
         VkDeviceFaultCountsEXT faultCounts = {};
         faultCounts.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT;
-        faultCounts.pNext = nullptr;
 
-        VkResult result = pVkGetDeviceFaultInfoEXT(m_logicalDevice, &faultCounts, nullptr);
+        VkResult result = pGetDeviceFaultInfo(m_logicalDevice, &faultCounts, nullptr);
         if (result != VK_SUCCESS) {
-            VK_ERROR("Device::OnDeviceLost() : failed to get device fault counts! Reason: " + Tools::Convert::result_to_description(result));
+            VK_ERROR("Device::LogDeviceFault() : failed to get device fault counts! Reason: {}", Tools::Convert::result_to_description(result));
             return;
         }
 
-        std::vector<VkDeviceFaultAddressInfoEXT> addressInfos(faultCounts.addressInfoCount);
-        std::vector<VkDeviceFaultVendorInfoEXT> vendorInfos(faultCounts.vendorInfoCount);
+        SR_UTILS_NS::Vector<VkDeviceFaultAddressInfoEXT> addressInfos(faultCounts.addressInfoCount);
+        SR_UTILS_NS::Vector<VkDeviceFaultVendorInfoEXT> vendorInfos(faultCounts.vendorInfoCount);
+
+        /// the vendor binary is not requested
+        faultCounts.vendorBinarySize = 0;
 
         VkDeviceFaultInfoEXT faultInfo = {};
         faultInfo.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT;
-        faultInfo.pNext = nullptr;
         faultInfo.pAddressInfos = addressInfos.empty() ? nullptr : addressInfos.data();
         faultInfo.pVendorInfos = vendorInfos.empty() ? nullptr : vendorInfos.data();
 
-        result = pVkGetDeviceFaultInfoEXT(m_logicalDevice, &faultCounts, &faultInfo);
-        if (result != VK_SUCCESS) {
-            VK_ERROR("Device::OnDeviceLost() : failed to get device fault info! Reason: " + Tools::Convert::result_to_description(result));
+        result = pGetDeviceFaultInfo(m_logicalDevice, &faultCounts, &faultInfo);
+        if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+            VK_ERROR("Device::LogDeviceFault() : failed to get device fault info! Reason: {}", Tools::Convert::result_to_description(result));
             return;
         }
 
-        std::string faultInfoMsg;
-        faultInfoMsg.reserve(2048);
-
-        faultInfoMsg += "Device::OnDeviceLost() : device fault info:";
-        faultInfoMsg += "\n\tDescription: " + std::string(faultInfo.description, strnlen(faultInfo.description, VK_MAX_DESCRIPTION_SIZE));
-        faultInfoMsg += "\n\tFault counts:";
-        faultInfoMsg += "\n\t\tAddress info count: " + std::to_string(faultCounts.addressInfoCount);
-        faultInfoMsg += "\n\t\tVendor info count: " + std::to_string(faultCounts.vendorInfoCount);
-
-        faultInfoMsg += "\n\tAddress infos:";
-        for (const auto& addressInfo : addressInfos) {
-            faultInfoMsg += "\n\t\tAddress type: " + Tools::Convert::address_type_to_string(addressInfo.addressType);
-            faultInfoMsg += "\n\t\tReported address: " + Tools::Convert::address_to_string(addressInfo.reportedAddress);
-            faultInfoMsg += "\n\t\tAddress precision: " + std::to_string(addressInfo.addressPrecision);
+        SR_UTILS_NS::String message;
+        for (auto&& addressInfo : addressInfos) {
+            message += SR_FORMAT("\n\tAddress type: {}, reported address: {}, precision: {}",
+                Tools::Convert::address_type_to_string(addressInfo.addressType),
+                Details::AddressToString(addressInfo.reportedAddress),
+                addressInfo.addressPrecision
+            );
+        }
+        for (auto&& vendorInfo : vendorInfos) {
+            message += SR_FORMAT("\n\tVendor: {}, fault code: {}, fault data: {}",
+                static_cast<const char*>(vendorInfo.description),
+                Details::AddressToString(vendorInfo.vendorFaultCode),
+                Details::AddressToString(vendorInfo.vendorFaultData)
+            );
         }
 
-        faultInfoMsg += "\n\tVendor infos:";
-        for (const auto& vendorInfo : vendorInfos) {
-            faultInfoMsg += "\n\t\tDescription: " + std::string(vendorInfo.description, strnlen(vendorInfo.description, VK_MAX_DESCRIPTION_SIZE));
-            faultInfoMsg += "\n\t\tVendor fault code: " + std::to_string(vendorInfo.vendorFaultCode) + " | " + Tools::Convert::address_to_string(vendorInfo.vendorFaultCode);
-            faultInfoMsg += "\n\t\tVendor fault data: " + std::to_string(vendorInfo.vendorFaultData) + " | " + Tools::Convert::address_to_string(vendorInfo.vendorFaultData);
-        }
-
-        VK_ERROR(faultInfoMsg);
+        VK_ERROR("Device::LogDeviceFault() : {}{}", static_cast<const char*>(faultInfo.description), message);
     }
 
     void Device::SimulateDeviceLost() const {
         VK_ERROR("Device::SimulateDeviceLost() : imitating device lost!");
 
-        WaitGraphicsQueueIdle();
         WaitQueuesIdle();
 
-        /**
-            #version 450
-            void main() { while(true) {} }
-        */
-        const uint32_t crashShaderSPV[] = {
+        /// #version 450
+        /// void main() { while(true) {} }
+        static constexpr uint32_t shaderCode[] = {
             0x07230203, 0x00010000, 0x000d000a, 0x0000000d, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
             0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
             0x0005000f, 0x00000005, 0x00000004, 0x6e69616d, 0x00000000, 0x00060010, 0x00000004, 0x00000011,
@@ -621,94 +388,60 @@ namespace EvoVulkan::Types {
             0x00010038,
         };
 
-        VkCommandPool cmdPool;
-        {
-            VkCommandPoolCreateInfo poolInfo{};
-            poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-            poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-            poolInfo.queueFamilyIndex = GetQueues()->GetGraphicsIndex();
-            vkCreateCommandPool(m_logicalDevice, &poolInfo, nullptr, &cmdPool);
+        VkCommandPoolCreateInfo poolCreateInfo = {};
+        poolCreateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        poolCreateInfo.queueFamilyIndex = m_familyQueues->GetGraphicsIndex();
+        VkCommandPool commandPool = VK_NULL_HANDLE;
+        vkCreateCommandPool(m_logicalDevice, &poolCreateInfo, nullptr, &commandPool);
+
+        const VkCommandBuffer commandBuffer = Tools::AllocateCommandBuffer(
+            m_logicalDevice,
+            Tools::Initializers::CommandBufferAllocateInfo(commandPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1)
+        );
+
+        VkShaderModuleCreateInfo moduleCreateInfo = {};
+        moduleCreateInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        moduleCreateInfo.codeSize = sizeof(shaderCode);
+        moduleCreateInfo.pCode = shaderCode;
+        VkShaderModule shaderModule = VK_NULL_HANDLE;
+        vkCreateShaderModule(m_logicalDevice, &moduleCreateInfo, nullptr, &shaderModule);
+
+        VkPipelineLayoutCreateInfo layoutCreateInfo = {};
+        layoutCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+        vkCreatePipelineLayout(m_logicalDevice, &layoutCreateInfo, nullptr, &pipelineLayout);
+
+        VkComputePipelineCreateInfo pipelineCreateInfo = Tools::Initializers::ComputePipelineCreateInfo(pipelineLayout);
+        pipelineCreateInfo.stage = Tools::Initializers::PipelineShaderStageCreateInfo(shaderModule, VK_SHADER_STAGE_COMPUTE_BIT);
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        vkCreateComputePipelines(m_logicalDevice, VK_NULL_HANDLE, 1, &pipelineCreateInfo, nullptr, &pipeline);
+
+        const VkCommandBufferBeginInfo beginInfo = Tools::Initializers::CommandBufferBeginInfo();
+        vkBeginCommandBuffer(commandBuffer, &beginInfo);
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+        vkCmdDispatch(commandBuffer, 1024, 1024, 1);
+        vkEndCommandBuffer(commandBuffer);
+
+        VkFence fence = Tools::CreateVulkanFence(m_logicalDevice, 0);
+
+        VkSubmitInfo submitInfo = Tools::Initializers::SubmitInfo();
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &commandBuffer;
+        vkQueueSubmit(m_familyQueues->GetGraphicsQueue(), 1, &submitInfo, fence);
+
+        const VkResult result = vkWaitForFences(m_logicalDevice, 1, &fence, VK_TRUE, UINT64_MAX);
+        if (result == VK_ERROR_DEVICE_LOST) {
+            VK_ERROR("Device::SimulateDeviceLost() : device lost detected as expected!");
+            OnDeviceLost();
+        }
+        else {
+            VK_ERROR("Device::SimulateDeviceLost() : expected device lost, but got: {}", Tools::Convert::result_to_description(result));
         }
 
-        VkCommandBuffer cmd;
-        {
-            VkCommandBufferAllocateInfo allocInfo{};
-            allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-            allocInfo.commandPool = cmdPool;
-            allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-            allocInfo.commandBufferCount = 1;
-
-            vkAllocateCommandBuffers(m_logicalDevice, &allocInfo, &cmd);
-        }
-
-        VkShaderModule shaderModule;
-        {
-            VkShaderModuleCreateInfo modInfo{};
-            modInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-            modInfo.codeSize = sizeof(crashShaderSPV);
-            modInfo.pCode = crashShaderSPV;
-            vkCreateShaderModule(m_logicalDevice, &modInfo, nullptr, &shaderModule);
-        }
-
-        VkPipelineLayout pipelineLayout;
-        {
-            VkPipelineLayoutCreateInfo layoutInfo{};
-            layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            vkCreatePipelineLayout(m_logicalDevice, &layoutInfo, nullptr, &pipelineLayout);
-        }
-
-        VkPipeline pipeline;
-        {
-            VkComputePipelineCreateInfo pipelineInfo{};
-            pipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-            pipelineInfo.layout = pipelineLayout;
-            VkPipelineShaderStageCreateInfo stage{};
-            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            stage.module = shaderModule;
-            stage.pName = "main";
-            pipelineInfo.stage = stage;
-            vkCreateComputePipelines(m_logicalDevice, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
-        }
-
-        {
-            VkCommandBufferBeginInfo beginInfo{};
-            beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-            vkBeginCommandBuffer(cmd, &beginInfo);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-            // 🔥 огромный dispatch, бесконечный цикл в shader
-            vkCmdDispatch(cmd, 1024, 1024, 1);
-            vkEndCommandBuffer(cmd);
-        }
-
-        VkFence fence;
-        {
-            VkFenceCreateInfo fenceInfo{};
-            fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-            vkCreateFence(m_logicalDevice, &fenceInfo, nullptr, &fence);
-
-            VkSubmitInfo submit{};
-            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            submit.commandBufferCount = 1;
-            submit.pCommandBuffers = &cmd;
-
-            vkQueueSubmit(GetQueues()->GetGraphicsQueue(), 1, &submit, fence);
-
-            VkResult result = vkWaitForFences(m_logicalDevice, 1, &fence, VK_TRUE, UINT64_MAX);
-            if (result == VK_ERROR_DEVICE_LOST) {
-                VK_ERROR("Device::SimulateDeviceLost() : device lost detected as expected!");
-                OnDeviceLost();
-            }
-            else {
-                VK_ERROR("Device::SimulateDeviceLost() : expected device lost, but got: " + Tools::Convert::result_to_description(result));
-            }
-
-            vkDestroyFence(m_logicalDevice, fence, nullptr);
-        }
-
+        Tools::DestroyVulkanFence(m_logicalDevice, &fence);
         vkDestroyPipeline(m_logicalDevice, pipeline, nullptr);
         vkDestroyPipelineLayout(m_logicalDevice, pipelineLayout, nullptr);
         vkDestroyShaderModule(m_logicalDevice, shaderModule, nullptr);
-        vkDestroyCommandPool(m_logicalDevice, cmdPool, nullptr);
+        vkDestroyCommandPool(m_logicalDevice, commandPool, nullptr);
     }
 }

@@ -6,43 +6,34 @@
 #include <EvoVulkan/Types/Device.h>
 
 namespace EvoVulkan::Types {
-    DescriptorPool::~DescriptorPool()  {
+    namespace Details {
+        struct DescriptorPoolRatio {
+            VkDescriptorType type;
+            /// the least number of descriptors for one set
+            float_t multiplier;
+        };
+
+        static constexpr std::array DescriptorPoolRatios = {
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_SAMPLER, 0.5f },
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4.f },
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4.f },
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1.f },
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1.f },
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 1.f },
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1.f },
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4.f },
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2.f },
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1.f },
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1.f },
+            DescriptorPoolRatio { VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 0.5f }
+        };
+    }
+
+    DescriptorPool::~DescriptorPool() {
         if (m_pool != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(*m_pDevice, m_pool, nullptr);
             m_pool = VK_NULL_HANDLE;
         }
-    }
-
-    bool DescriptorPool::Contains(const RequestTypes &types, const VkDescriptorType &type) {
-        for (auto&& available : types) {
-            if (available == static_cast<uint64_t>(type)) {
-                return true;
-            }
-        }
-
-        //RequestTypes::iterator it;
-        //for (it = types.begin(); it != types.end(); ++it)
-        //    if (type == *it)
-        //        return true;
-
-        return false;
-    }
-
-    DescriptorPool *DescriptorPool::Create(const Device* pDevice, uint32_t maxSets, const std::vector<VkDescriptorPoolSize>& sizes) {
-        auto&& pool = new DescriptorPool(maxSets);
-
-        pool->m_layout = VK_NULL_HANDLE;
-        pool->m_pDevice = pDevice;
-        pool->m_requestTypes = {};
-
-        if (pool->Initialize(sizes)) {
-            return pool;
-        }
-
-        VK_ERROR("DescriptorPool::Create() : failed to initialize descriptor pool!");
-
-        delete pool;
-        return nullptr;
     }
 
     DescriptorPool* DescriptorPool::Create(const Device* pDevice, uint32_t maxSets, VkDescriptorSetLayout layout, const RequestTypes& requestTypes) {
@@ -51,87 +42,62 @@ namespace EvoVulkan::Types {
             return nullptr;
         }
 
-        auto &&pool = new DescriptorPool(maxSets);
+        auto&& pPool = new DescriptorPool(maxSets);
+        pPool->m_layout = layout;
+        pPool->m_pDevice = pDevice;
+        pPool->m_requestTypes = requestTypes;
 
-        pool->m_layout = layout;
-        pool->m_pDevice = pDevice;
-        pool->m_requestTypes = requestTypes;
+        if (!pPool->Initialize()) {
+            VK_ERROR("DescriptorPool::Create() : failed to initialize descriptor pool!");
+            delete pPool;
+            return nullptr;
+        }
 
-        std::vector<VkDescriptorPoolSize> sizes = {};
-        sizes.reserve(pool->m_poolSizes.sizes.size());
-        for (auto&&[type, multiplier] : pool->m_poolSizes.sizes) {
-            /// requestTypes содержит тип столько раз, сколько дескрипторов этого типа в одном сете
+        return pPool;
+    }
+
+    bool DescriptorPool::Initialize() {
+        EVK_TRACY_ZONE;
+
+        SR_UTILS_NS::Vector<VkDescriptorPoolSize> sizes;
+        for (auto&& ratio : Details::DescriptorPoolRatios) {
             uint32_t perSet = 0;
-            for (auto&& requested : requestTypes) {
-                if (requested == static_cast<uint64_t>(type)) {
+            for (auto&& requestType : m_requestTypes) {
+                if (requestType == ratio.type) {
                     ++perSet;
                 }
             }
 
             if (perSet > 0) {
-                const float descriptorsPerSet = std::max(multiplier, static_cast<float>(perSet));
-                sizes.push_back({type, static_cast<uint32_t>(descriptorsPerSet * static_cast<float>(maxSets))});
+                const float_t descriptorsPerSet = EVK_MAX(ratio.multiplier, static_cast<float_t>(perSet));
+                sizes.push_back(VkDescriptorPoolSize { ratio.type, static_cast<uint32_t>(descriptorsPerSet * static_cast<float_t>(m_maxSets)) });
             }
         }
 
-        if (pool->Initialize(sizes)) {
-            return pool;
-        }
+        auto&& createInfo = Tools::Initializers::DescriptorPoolCreateInfo(static_cast<uint32_t>(sizes.size()), sizes.data(), m_maxSets);
+        /// descriptor sets are freed one by one
+        createInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 
-        VK_ERROR("DescriptorPool::Create() : failed to initialize descriptor pool!");
-
-        delete pool;
-        return nullptr;
-    }
-
-    bool DescriptorPool::Initialize(const std::vector<VkDescriptorPoolSize>& sizes) {
-        EVK_TRACY_ZONE;
-
-        /// проверим нет ли повторяющихся типов дескрипторов
-        for (size_t i = 0; i < sizes.size(); ++i) {
-            for (size_t j = i + 1; j < sizes.size(); ++j) {
-                if (sizes[i].type == sizes[j].type) {
-                    VK_HALT("DescriptorPool::Initialize() : found duplicate descriptor type in pool sizes!");
-                    return false;
-                }
-            }
-        }
-
-        auto&& descriptorPoolCI = Tools::Initializers::DescriptorPoolCreateInfo(sizes.size(), sizes.data(), m_maxSets);
-
-        /// этот флаг позволяет осовбождать сеты дескрипторов по отдельности
-        descriptorPoolCI.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-
+        VkResult result = VK_SUCCESS;
         {
             EVK_TRACY_ZONE_N("vkCreateDescriptorPool");
-            VkResult vkRes = vkCreateDescriptorPool(*m_pDevice, &descriptorPoolCI, nullptr, &m_pool);
-            if (vkRes != VK_SUCCESS) {
-                VK_ERROR("DescriptorPool::Initialize() : failed to create vulkan descriptor pool!");
-                return false;
-            }
+            result = vkCreateDescriptorPool(*m_pDevice, &createInfo, nullptr, &m_pool);
+        }
+
+        if (result != VK_SUCCESS) {
+            VK_ERROR("DescriptorPool::Initialize() : failed to create vulkan descriptor pool! Reason: {}", Tools::Convert::result_to_description(result));
+            return false;
         }
 
         if (m_pDevice->IsValidationEnabled()) {
-            char buf[64];
-            snprintf(buf, sizeof(buf), "0x%016" PRIxPTR, reinterpret_cast<uintptr_t>(m_pool));
-            std::string logDescriptorSizes;
-            logDescriptorSizes.reserve(sizes.size() * 32);
+            SR_UTILS_NS::String sizesLog;
             for (auto&& size : sizes) {
-                logDescriptorSizes += "\n\t* " + Tools::Convert::DescriptorTypeToString(size.type) + ": " + std::to_string(size.descriptorCount);
+                sizesLog += SR_FORMAT("\n\t* {}: {}", Tools::Convert::DescriptorTypeToString(size.type), size.descriptorCount);
             }
-
-            VK_LOG("DescriptorPool::Initialize() : descriptor pool " + std::string(buf) + " created successfully! Sizes:" + logDescriptorSizes);
+            VK_LOG("DescriptorPool::Initialize() : descriptor pool {} created successfully! Sizes:{}", static_cast<const void*>(m_pool), sizesLog);
         }
 
         return true;
-    }
-
-    bool DescriptorPool::Equal(const RequestTypes &requestTypes) {
-        return requestTypes.size() == m_requestTypes.size() && std::equal(requestTypes.begin(), requestTypes.end(), m_requestTypes.begin());
-    }
-
-    bool DescriptorPool::IsOutOfMemory() const {
-        return m_used >= m_maxSets || m_outOfMemory;
     }
 
     VkResult DescriptorPool::Free(VkDescriptorSet set) {
@@ -140,42 +106,25 @@ namespace EvoVulkan::Types {
             m_outOfMemory = false;
         }
         else {
-            VK_ASSERT2(false, "usage count are zero!");
+            VK_HALT("DescriptorPool::Free() : usage count is zero!");
         }
 
         return vkFreeDescriptorSets(*m_pDevice, m_pool, 1, &set);
     }
 
-    std::pair<VkResult, DescriptorSet> DescriptorPool::Allocate() {
-        if (m_used >= m_maxSets) {
-            m_outOfMemory = true;
-            VK_ERROR("DescriptorPool::Allocate() : descriptor pool overflow!");
-            return std::make_pair(VK_ERROR_OUT_OF_POOL_MEMORY, DescriptorSet());
-        }
+    SR_UTILS_NS::Pair<VkResult, DescriptorSet> DescriptorPool::Allocate() {
+        const auto allocateInfo = Tools::Initializers::DescriptorSetAllocateInfo(m_pool, &m_layout, 1);
 
         VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+        const VkResult result = vkAllocateDescriptorSets(*m_pDevice, &allocateInfo, &descriptorSet);
 
-        auto&& descriptorSetAllocInfo = Tools::Initializers::DescriptorSetAllocateInfo(m_pool, &m_layout, 1);
-        auto&& result = vkAllocateDescriptorSets(*m_pDevice, &descriptorSetAllocInfo, &descriptorSet);
-
-        switch (result) {
-            case VK_SUCCESS: {
-                if ((++m_used) >= m_maxSets) {
-                    m_outOfMemory = true;
-                }
-                break;
-            }
-            case VK_ERROR_FRAGMENTED_POOL:
-            case VK_ERROR_OUT_OF_POOL_MEMORY:
-                m_outOfMemory = true;
-                EVK_FALLTHROUGH;
-            default:
-                break;
+        if (result != VK_SUCCESS) {
+            m_outOfMemory |= result == VK_ERROR_FRAGMENTED_POOL || result == VK_ERROR_OUT_OF_POOL_MEMORY;
+            return { result, DescriptorSet() };
         }
 
-        return std::make_pair(
-                result,
-                DescriptorSet(descriptorSet, m_layout, this)
-        );
+        ++m_used;
+
+        return { result, DescriptorSet(descriptorSet, m_layout, this) };
     }
 }

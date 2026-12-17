@@ -5,7 +5,7 @@
 #ifndef EVOVULKAN_VULKANINSERT_H
 #define EVOVULKAN_VULKANINSERT_H
 
-#include <vulkan/vulkan.h>
+#include <EvoVulkan/macros.h>
 
 namespace EvoVulkan::Tools::Insert {
     EVK_MAYBE_UNUSED static VkRenderPassBeginInfo RenderPassBeginInfo(

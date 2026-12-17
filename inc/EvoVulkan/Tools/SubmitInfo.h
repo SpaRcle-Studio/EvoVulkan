@@ -5,71 +5,45 @@
 #ifndef SR_ENGINE_SUBMITINFO_H
 #define SR_ENGINE_SUBMITINFO_H
 
-#include <EvoVulkan/Memory/Allocator.h>
 #include <EvoVulkan/Tools/VulkanInitializers.h>
 
 namespace EvoVulkan {
     struct SubmitInfo {
-        std::vector<VkCommandBuffer> commandBuffers;
-        std::vector<VkSemaphore> waitSemaphores;
-        std::vector<VkSemaphore> signalSemaphores;
+        SR_UTILS_NS::Vector<VkCommandBuffer> commandBuffers;
+        SR_UTILS_NS::Vector<VkSemaphore> waitSemaphores;
+        SR_UTILS_NS::Vector<VkSemaphore> signalSemaphores;
 
         void Clear() {
             commandBuffers.clear();
             waitSemaphores.clear();
             signalSemaphores.clear();
-            waitDstStageMask = 0;
-            waitDstStageMasks.clear();
+            m_waitDstStageMask = 0;
         }
 
-        void AddWaitSemaphore(VkSemaphore semaphore) {
-            if (std::find(waitSemaphores.begin(), waitSemaphores.end(), semaphore) != waitSemaphores.end()) {
-                return;
-            }
-
-            waitSemaphores.emplace_back(semaphore);
-        }
-
-        void AddSignalSemaphore(VkSemaphore semaphore) {
-            if (std::find(signalSemaphores.begin(), signalSemaphores.end(), semaphore) != signalSemaphores.end()) {
-                return;
-            }
-
-            signalSemaphores.emplace_back(semaphore);
-        }
-
+        /// The stage mask is common for all wait semaphores
         void SetWaitDstStageMask(VkPipelineStageFlags flags) {
-            waitDstStageMask = flags;
-            waitDstStageMasks.clear();
+            m_waitDstStageMask = flags;
         }
 
-        EVK_NODISCARD VkSubmitInfo ToVk() const noexcept {
-            auto&& submitInfo = Tools::Initializers::SubmitInfo();
+        /// The result points to the data of this object: it must not be changed until the submit
+        EVK_NODISCARD VkSubmitInfo ToVk() {
+            m_waitDstStageMasks.assign(waitSemaphores.size(), m_waitDstStageMask);
 
-            if (waitSemaphores.size() != waitDstStageMasks.size()) {
-                waitDstStageMasks.resize(waitSemaphores.size());
-                for (auto&& flag : waitDstStageMasks) {
-                    flag = waitDstStageMask;
-                }
-            }
-
-            submitInfo.pWaitDstStageMask = waitDstStageMasks.data();
-
-            submitInfo.waitSemaphoreCount = waitSemaphores.size();
+            VkSubmitInfo submitInfo = Tools::Initializers::SubmitInfo();
+            submitInfo.pWaitDstStageMask = m_waitDstStageMasks.data();
+            submitInfo.waitSemaphoreCount = static_cast<uint32_t>(waitSemaphores.size());
             submitInfo.pWaitSemaphores = waitSemaphores.data();
-
-            submitInfo.signalSemaphoreCount = signalSemaphores.size();
+            submitInfo.signalSemaphoreCount = static_cast<uint32_t>(signalSemaphores.size());
             submitInfo.pSignalSemaphores = signalSemaphores.data();
-
-            submitInfo.commandBufferCount = commandBuffers.size();
+            submitInfo.commandBufferCount = static_cast<uint32_t>(commandBuffers.size());
             submitInfo.pCommandBuffers = commandBuffers.data();
 
             return submitInfo;
         }
 
     private:
-        VkPipelineStageFlags waitDstStageMask = 0;
-        mutable std::vector<VkPipelineStageFlags> waitDstStageMasks;
+        VkPipelineStageFlags m_waitDstStageMask = 0;
+        SR_UTILS_NS::Vector<VkPipelineStageFlags> m_waitDstStageMasks;
 
     };
 }

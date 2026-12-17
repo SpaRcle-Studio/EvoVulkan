@@ -6,7 +6,6 @@
 #define EVOVULKAN_ALLOCATOR_H
 
 #include <EvoVulkan/Tools/VulkanDebug.h>
-#include <EvoVulkan/Tools/FileSystem.h>
 #include <EvoVulkan/Types/Base/VulkanObject.h>
 #include <EvoVulkan/VmaUsage.h>
 
@@ -16,76 +15,52 @@ namespace EvoVulkan::Types {
 }
 
 namespace EvoVulkan::Memory {
-    class Allocator;
-
-    struct DLL_EVK_EXPORT Buffer {
-        VkBuffer m_buffer;
-        VmaAllocation m_allocation;
-    };
-
-    struct DLL_EVK_EXPORT RawMemory {
-        friend class Allocator;
-    public:
-        RawMemory()
-            : m_size(0)
-            , m_memory(VK_NULL_HANDLE)
-        { }
-
-        operator VkDeviceMemory() const { return m_memory; }
-
-    public:
-        EVK_NODISCARD bool Ready() const { return m_memory != VK_NULL_HANDLE && m_size > 0; }
-
-    private:
-        uint64_t       m_size;
-        VkDeviceMemory m_memory;
-
+    struct Buffer {
+        VkBuffer m_buffer = VK_NULL_HANDLE;
+        VmaAllocation m_allocation = VK_NULL_HANDLE;
     };
 
     class DLL_EVK_EXPORT Allocator : public Types::IVkObject {
     private:
-        explicit Allocator(Types::Device* device)
-            : m_device(device)
+        explicit Allocator(Types::Device* pDevice)
+            : m_device(pDevice)
         { }
 
     public:
         ~Allocator() override;
 
-        static Allocator* Create(Types::Device* device);
+        static Allocator* Create(Types::Device* pDevice);
 
         operator VmaAllocator() const { return m_vmaAllocator; }
 
     public:
-        Buffer AllocBuffer(const VkBufferCreateInfo& info, VmaMemoryUsage usage);
-        Buffer AllocBuffer(const VkBufferCreateInfo& info, VmaMemoryUsage usage, VmaAllocationCreateFlags flags);
-        Types::Image AllocImage(const VkImageCreateInfo& info, bool CPUUsage);
-        RawMemory AllocateMemory(VkMemoryAllocateInfo memoryAllocateInfo);
+        /// On failure handles of the result are null
+        EVK_NODISCARD Buffer AllocBuffer(const VkBufferCreateInfo& info, VmaMemoryUsage usage, VmaAllocationCreateFlags flags);
+        EVK_NODISCARD Types::Image AllocImage(const VkImageCreateInfo& info, bool cpuUsage);
 
-        void FreeBuffer(Buffer& info);
+        void FreeBuffer(Buffer& buffer);
         void FreeImage(Types::Image& image);
-        bool FreeMemory(RawMemory* memory);
 
         EVK_NODISCARD Types::Device* GetDevice() const { return m_device; }
-        EVK_NODISCARD uint64_t GetGPUMemoryUsage() const;
-        EVK_NODISCARD uint64_t GetCPUMemoryUsage() const;
-        EVK_NODISCARD uint64_t GetAllocatedMemorySize() const { return m_deviceMemoryAllocSize; }
-        EVK_NODISCARD uint64_t GetAllocatedHeapsCount() const { return m_allocHeapsCount;       }
-
-        void OnMemoryAllocated(uint64_t size);
-        void OnMemoryFreed(uint64_t size);
+        EVK_NODISCARD uint64_t GetAllocatedMemorySize() const { return m_allocatedSize; }
+        EVK_NODISCARD uint64_t GetAllocatedHeapsCount() const { return m_allocationsCount; }
 
     private:
         bool Init();
 
-    private:
-        Types::Device* m_device       = nullptr;
-        VmaAllocator   m_vmaAllocator = VK_NULL_HANDLE;
+        EVK_NODISCARD uint64_t GetAllocationSize(VmaAllocation allocation) const;
+        void OnMemoryAllocated(uint64_t size);
+        void OnMemoryFreed(uint64_t size);
+        void SetAllocatedSize(uint64_t size);
 
-        uint64_t       m_deviceMemoryAllocSize   = 0;
-        uint32_t       m_allocHeapsCount         = 0;
+    private:
+        Types::Device* m_device = nullptr;
+        VmaAllocator m_vmaAllocator = VK_NULL_HANDLE;
+
+        uint64_t m_allocatedSize = 0;
+        uint32_t m_allocationsCount = 0;
 
     };
-
 }
 
 #endif //EVOVULKAN_ALLOCATOR_H

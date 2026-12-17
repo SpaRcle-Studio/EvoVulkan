@@ -6,9 +6,27 @@
 #include <EvoVulkan/Types/Surface.h>
 
 #include <EvoVulkan/Tools/VulkanDebug.h>
-#include <EvoVulkan/Tools/FileSystem.h>
 
 namespace EvoVulkan::Types {
+    namespace Details {
+        /// Prefers a family without the excluded flags, otherwise returns the first family with the required flag
+        static int32_t FindQueueFamily(const SR_UTILS_NS::Vector<VkQueueFamilyProperties>& families, VkQueueFlags requiredFlag, VkQueueFlags excludedFlags) {
+            int32_t result = SR_ID_INVALID;
+            for (uint32_t i = 0; i < families.size(); ++i) {
+                if (!(families[i].queueFlags & requiredFlag)) {
+                    continue;
+                }
+                if (!(families[i].queueFlags & excludedFlags)) {
+                    return static_cast<int32_t>(i);
+                }
+                if (result == SR_ID_INVALID) {
+                    result = static_cast<int32_t>(i);
+                }
+            }
+            return result;
+        }
+    }
+
     FamilyQueues::FamilyQueues(VkPhysicalDevice physicalDevice, const Surface* pSurface)
         : m_physicalDevice(physicalDevice)
         , m_surface(pSurface)
@@ -19,22 +37,16 @@ namespace EvoVulkan::Types {
     }
 
     bool FamilyQueues::IsComplete() const {
-        return
-            (!m_surface || m_presentQueueFamilyIndex >= 0) &&
-            m_graphicsQueueFamilyIndex >= 0 &&
-            m_computeQueueFamilyIndex >= 0;
-
-        /// m_transferQueueFamilyIndex есть далеко не на всех девайсах, не учитываем ее, опциональное.
+        return (!m_surface || m_presentQueueFamilyIndex >= 0) &&
+               m_graphicsQueueFamilyIndex >= 0 &&
+               m_computeQueueFamilyIndex >= 0;
     }
 
     bool FamilyQueues::IsReady() const {
-        return
-            IsComplete() &&
-            (!m_surface ||m_presentQueue != VK_NULL_HANDLE) &&
-            m_graphicsQueue != VK_NULL_HANDLE &&
-            m_computeQueue  != VK_NULL_HANDLE;
-
-        /// m_transferQueue есть далеко не на всех девайсах, не учитываем ее, опциональное.
+        return IsComplete() &&
+               (!m_surface || m_presentQueue != VK_NULL_HANDLE) &&
+               m_graphicsQueue != VK_NULL_HANDLE &&
+               m_computeQueue != VK_NULL_HANDLE;
     }
 
     FamilyQueues* FamilyQueues::Find(VkPhysicalDevice physicalDevice, const Surface* pSurface) {
@@ -48,46 +60,22 @@ namespace EvoVulkan::Types {
         return pQueues;
     }
 
-    bool EvoVulkan::Types::FamilyQueues::Initialize(VkDevice logicalDevice) {
-        VK_GRAPH("FamilyQueues::Initialize() : initializing family queues queues...");
+    bool FamilyQueues::Initialize(VkDevice logicalDevice) {
+        VK_GRAPH("FamilyQueues::Initialize() : initializing family queues...");
 
-        m_logicalDevice = logicalDevice;
-
-        VK_LOG("FamilyQueues::Initialize() : "
-           "\n\tGraphics queue index: " + std::to_string(m_graphicsQueueFamilyIndex) +
-           "\n\tCompute queue index: " + std::to_string(m_computeQueueFamilyIndex) +
-           "\n\tTransfer queue index: " + std::to_string(m_transferQueueFamilyIndex) +
-           "\n\tPresent queue index: " + std::to_string(m_presentQueueFamilyIndex)
-        );
-
-        if (m_graphicsQueueFamilyIndex >= 0) {
-            vkGetDeviceQueue(m_logicalDevice, m_graphicsQueueFamilyIndex, 0, &m_graphicsQueue);
-        }
-
-        if (m_computeQueueFamilyIndex >= 0) {
-            vkGetDeviceQueue(m_logicalDevice, m_computeQueueFamilyIndex, 0, &m_computeQueue);
-        }
-
-        if (m_transferQueueFamilyIndex >= 0) {
-            vkGetDeviceQueue(m_logicalDevice, m_transferQueueFamilyIndex, 0, &m_transferQueue);
-        }
-
-        if (m_surface && m_presentQueueFamilyIndex >= 0) {
-            vkGetDeviceQueue(m_logicalDevice, m_presentQueueFamilyIndex, 0, &m_presentQueue);
-        }
-
-        if (!m_graphicsQueue || m_graphicsQueueFamilyIndex < 0) {
-            VK_ERROR("FamilyQueues::Initialize() : graphics queue is not supported!");
+        if (!IsComplete()) {
+            VK_ERROR("FamilyQueues::Initialize() : family queues aren't complete!");
             return false;
         }
 
-        if (!m_computeQueue || m_computeQueueFamilyIndex < 0) {
-            VK_ERROR("FamilyQueues::Initialize() : compute queue is not supported!");
-            return false;
+        vkGetDeviceQueue(logicalDevice, m_graphicsQueueFamilyIndex, 0, &m_graphicsQueue);
+        vkGetDeviceQueue(logicalDevice, m_computeQueueFamilyIndex, 0, &m_computeQueue);
+        if (m_surface) {
+            vkGetDeviceQueue(logicalDevice, m_presentQueueFamilyIndex, 0, &m_presentQueue);
         }
 
-        if (m_surface && (!m_presentQueue || m_presentQueueFamilyIndex < 0)) {
-            VK_ERROR("FamilyQueues::Initialize() : present queue is not supported!");
+        if (!IsReady()) {
+            VK_ERROR("FamilyQueues::Initialize() : failed to get device queues!");
             return false;
         }
 
@@ -95,98 +83,52 @@ namespace EvoVulkan::Types {
     }
 
     bool FamilyQueues::FindIndices() {
-        const VkQueueFlagBits askingFlags[3] = { VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_TRANSFER_BIT };
-        uint32_t queuesIndices[3] = { ~0u, ~0u, ~0u };
+        uint32_t familiesCount = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &familiesCount, nullptr);
+        SR_UTILS_NS::Vector<VkQueueFamilyProperties> families(familiesCount);
+        vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &familiesCount, families.data());
 
-        vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &m_queueFamilyPropertyCount, nullptr);
-        m_queueFamilyProperties.resize(m_queueFamilyPropertyCount);
-        vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &m_queueFamilyPropertyCount, m_queueFamilyProperties.data());
-
-        for (uint32_t j = 0; j < m_queueFamilyPropertyCount; ++j) {
-            const VkQueueFamilyProperties& qf = m_queueFamilyProperties[j];
-            VK_LOG(EVK_FORMAT("FamilyQueues::FindIndices() : queue family %u:"
-                   "\n\tCount: %u"
-                   "\n\tGraphics: %s"
-                   "\n\tCompute: %s"
-                   "\n\tTransfer: %s"
-                   "\n\tProtected: %s"
-                   "\n\tGranularity: %ux%ux%u",
-                   j,
-                   qf.queueCount,
-                   (qf.queueFlags & VK_QUEUE_GRAPHICS_BIT) ? "True" : "False",
-                   (qf.queueFlags & VK_QUEUE_COMPUTE_BIT)  ? "True" : "False",
-                   (qf.queueFlags & VK_QUEUE_TRANSFER_BIT) ? "True" : "False",
-                   (qf.queueFlags & VK_QUEUE_PROTECTED_BIT)? "True" : "False",
-                   qf.minImageTransferGranularity.width,
-                   qf.minImageTransferGranularity.height,
-                   qf.minImageTransferGranularity.depth));
+        for (uint32_t i = 0; i < families.size(); ++i) {
+            const VkQueueFamilyProperties& family = families[i];
+            VK_LOG("FamilyQueues::FindIndices() : queue family {}:\n\tCount: {}\n\tGraphics: {}\n\tCompute: {}\n\tTransfer: {}\n\tProtected: {}\n\tGranularity: {}x{}x{}",
+                i,
+                family.queueCount,
+                (family.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0,
+                (family.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0,
+                (family.queueFlags & VK_QUEUE_TRANSFER_BIT) != 0,
+                (family.queueFlags & VK_QUEUE_PROTECTED_BIT) != 0,
+                family.minImageTransferGranularity.width,
+                family.minImageTransferGranularity.height,
+                family.minImageTransferGranularity.depth
+            );
         }
 
-        // Graphics: просто берём первую с графикой
-        for (uint32_t j = 0; j < m_queueFamilyPropertyCount; ++j) {
-            if (m_queueFamilyProperties[j].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-                queuesIndices[0] = j;
+        m_graphicsQueueFamilyIndex = Details::FindQueueFamily(families, VK_QUEUE_GRAPHICS_BIT, 0);
+        m_computeQueueFamilyIndex = Details::FindQueueFamily(families, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT);
+        m_transferQueueFamilyIndex = Details::FindQueueFamily(families, VK_QUEUE_TRANSFER_BIT, VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT);
+
+        for (uint32_t i = 0; m_surface && i < families.size(); ++i) {
+            VkBool32 isPresentSupported = VK_FALSE;
+            vkGetPhysicalDeviceSurfaceSupportKHR(m_physicalDevice, i, *m_surface, &isPresentSupported);
+            if (!isPresentSupported) {
+                continue;
+            }
+
+            /// one family for both operations does not need shared swapchain images
+            if (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+                m_graphicsQueueFamilyIndex = static_cast<int32_t>(i);
+                m_presentQueueFamilyIndex = static_cast<int32_t>(i);
                 break;
             }
-        }
 
-        // Compute: ищем compute-only, иначе берём любую с compute
-        for (uint32_t j = 0; j < m_queueFamilyPropertyCount; ++j) {
-            if ((m_queueFamilyProperties[j].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
-                !(m_queueFamilyProperties[j].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
-                queuesIndices[1] = j;
-                break;
-            }
-        }
-        if (queuesIndices[1] == ~0u) {
-            for (uint32_t j = 0; j < m_queueFamilyPropertyCount; ++j) {
-                if (m_queueFamilyProperties[j].queueFlags & VK_QUEUE_COMPUTE_BIT) {
-                    queuesIndices[1] = j;
-                    break;
-                }
+            if (m_presentQueueFamilyIndex == SR_ID_INVALID) {
+                m_presentQueueFamilyIndex = static_cast<int32_t>(i);
             }
         }
 
-        // Transfer: ищем transfer-only, иначе любую с transfer
-        for (uint32_t j = 0; j < m_queueFamilyPropertyCount; ++j) {
-            if ((m_queueFamilyProperties[j].queueFlags & VK_QUEUE_TRANSFER_BIT) &&
-                !(m_queueFamilyProperties[j].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
-                !(m_queueFamilyProperties[j].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
-                queuesIndices[2] = j;
-                break;
-            }
-        }
-        if (queuesIndices[2] == ~0u) {
-            for (uint32_t j = 0; j < m_queueFamilyPropertyCount; ++j) {
-                if (m_queueFamilyProperties[j].queueFlags & VK_QUEUE_TRANSFER_BIT) {
-                    queuesIndices[2] = j;
-                    break;
-                }
-            }
-        }
+        VK_LOG("FamilyQueues::FindIndices() : selected queue families: graphics = {}, compute = {}, transfer = {}, present = {}",
+            m_graphicsQueueFamilyIndex, m_computeQueueFamilyIndex, m_transferQueueFamilyIndex, m_presentQueueFamilyIndex);
 
-        // Present support
-        if (m_surface) {
-            for (uint32_t i = 0; i < m_queueFamilyProperties.size(); ++i) {
-                VkBool32 presentSupport = VK_FALSE;
-                vkGetPhysicalDeviceSurfaceSupportKHR(m_physicalDevice, i, *m_surface, &presentSupport);
-                if (presentSupport) {
-                    m_presentQueueFamilyIndex = static_cast<int32_t>(i);
-                    break;
-                }
-            }
-        }
-
-        m_graphicsQueueFamilyIndex = static_cast<int32_t>(queuesIndices[0]);
-        m_computeQueueFamilyIndex  = static_cast<int32_t>(queuesIndices[1]);
-        m_transferQueueFamilyIndex = static_cast<int32_t>(queuesIndices[2]);
-
-        VK_LOG(EVK_FORMAT("FamilyQueues::FindIndices() : selected queue families: G=%i, C=%i, T=%i, Present=%i",
-               m_graphicsQueueFamilyIndex,
-               m_computeQueueFamilyIndex,
-               m_transferQueueFamilyIndex,
-               m_presentQueueFamilyIndex));
-
-        return (m_graphicsQueueFamilyIndex != -1);
+        return m_graphicsQueueFamilyIndex != SR_ID_INVALID;
     }
 }

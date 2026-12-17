@@ -7,137 +7,105 @@
 
 #include <EvoVulkan/Types/Device.h>
 #include <EvoVulkan/Types/RenderPass.h>
-#include <EvoVulkan/DescriptorManager.h>
-#include <EvoVulkan/Types/VulkanBuffer.h>
-#include <EvoVulkan/Tools/Singleton.h>
 
 namespace EvoVulkan::Complexes {
-    struct DLL_EVK_EXPORT SourceShader {
-        std::string m_path;
-        VkShaderStageFlagBits m_type;
-
-        SourceShader(const std::string& path, VkShaderStageFlagBits type) {
-            m_path = path;
-            m_type = type;
-        }
+    struct SourceShader {
+        /// relative to the cache folder
+        SR_UTILS_NS::String path;
+        VkShaderStageFlagBits stage = VK_SHADER_STAGE_FLAG_BITS_MAX_ENUM;
     };
 
-    class DLL_EVK_EXPORT GLSLCompiler : public Tools::Singleton<GLSLCompiler> {
-        friend class Tools::Singleton<GLSLCompiler>;
-    protected:
-        ~GLSLCompiler() override = default;
+    struct GLSLCompiler {
+        static GLSLCompiler& Instance();
 
-    public:
-        void Init(std::string path) {
-            m_compiler = std::move(path);
-        }
-
-        EVK_NODISCARD std::string GetPath() const {
-            return m_compiler;
-        }
-
-    private:
-        std::string m_compiler;
-
+        /// Compiles a file to SPIR-V, an empty result is an error. It is called from several threads at the same time
+        /// with different indices. If it is not set, the external compiler is used
+        SR_HTYPES_NS::Function<SR_UTILS_NS::Vector<uint32_t>(const SR_UTILS_NS::String& path, uint32_t threadIndex)> compileFunction;
+        /// path to glslc
+        SR_UTILS_NS::String externalCompiler;
     };
 
     class DLL_EVK_EXPORT Shader : public Tools::NonCopyable {
-        using Super = Tools::NonCopyable;
     public:
-        Shader(const Types::Device* device, Types::RenderPass renderPass, const VkPipelineCache& cache);
+        Shader(const Types::Device* pDevice, Types::RenderPass renderPass, VkPipelineCache cache);
         ~Shader() override;
 
         operator VkPipeline() const { return m_pipeline; }
 
     public:
         bool Load(
-            const std::string& cache,
-            const std::vector<SourceShader>& modules,
-            const std::vector<VkDescriptorSetLayoutBinding>& descriptorLayoutBindings,
-            const std::vector<VkPushConstantRange>& pushConstants
+            const SR_UTILS_NS::String& cache,
+            const SR_UTILS_NS::Vector<SourceShader>& modules,
+            const SR_UTILS_NS::Vector<VkDescriptorSetLayoutBinding>& descriptorLayoutBindings,
+            const SR_UTILS_NS::Vector<VkPushConstantRange>& pushConstants
         );
 
+        /// Вызывать до Compile
         bool SetVertexDescriptions(
-                const std::vector<VkVertexInputBindingDescription>& binding,
-                const std::vector<VkVertexInputAttributeDescription>& attribute);
+            const SR_UTILS_NS::Vector<VkVertexInputBindingDescription>& bindings,
+            const SR_UTILS_NS::Vector<VkVertexInputAttributeDescription>& attributes
+        );
 
-        /// Вызывать до Compile: используется при каждом пересоздании пайплайна. Действует на первое вложение,
-        /// остальные смешиваются SRC_ALPHA / ONE_MINUS_SRC_ALPHA (нужна возможность independentBlend)
+        /// Вызывать до Compile. Действует на первое вложение, остальные смешиваются
+        /// SRC_ALPHA / ONE_MINUS_SRC_ALPHA (нужна возможность independentBlend)
         void SetBlendFactors(VkBlendFactor srcColor, VkBlendFactor dstColor, VkBlendFactor srcAlpha, VkBlendFactor dstAlpha);
 
         /// Вызывать до Compile. Без записи цвета вложения не меняются, даже если фрагментный шейдер их не пишет
         void SetColorWriteEnabled(bool enabled) { m_colorWriteEnabled = enabled; }
 
+        /// Compile и CompileCompute вызываются один раз
         bool Compile(
-                VkPolygonMode polygonMode,
-                VkCullModeFlags cullMode,
-                VkCompareOp depthCompare,
-                VkBool32 blendEnable,
-                VkBool32 depthWrite,
-                VkBool32 depthTest,
-                VkBool32 alphaCoverage,
-                VkPrimitiveTopology topology,
-                VkSampleCountFlagBits rasterizationSamples);
-
+            VkPolygonMode polygonMode,
+            VkCullModeFlags cullMode,
+            VkCompareOp depthCompare,
+            VkBool32 blendEnable,
+            VkBool32 depthWrite,
+            VkBool32 depthTest,
+            VkBool32 alphaCoverage,
+            VkPrimitiveTopology topology,
+            VkSampleCountFlagBits rasterizationSamples
+        );
 
         bool CompileCompute();
 
+        void Bind(VkCommandBuffer commandBuffer) const;
+
     public:
-        /**
-         * @note Use for building descriptors
-         */
-        EVK_NODISCARD EVK_INLINE VkDescriptorSetLayout GetDescriptorSetLayout() const noexcept { return m_descriptorSetLayout; }
-        EVK_NODISCARD EVK_INLINE VkPipeline GetPipeline() const noexcept { return m_pipeline; }
-        EVK_NODISCARD EVK_INLINE VkPipelineLayout GetPipelineLayout() const noexcept { return m_pipelineLayout; }
-        EVK_NODISCARD EVK_INLINE const std::vector<VkPushConstantRange>& GetPushConstants() const noexcept { return m_pushConstants; }
+        EVK_NODISCARD VkDescriptorSetLayout GetDescriptorSetLayout() const noexcept { return m_descriptorSetLayout; }
+        EVK_NODISCARD VkPipeline GetPipeline() const noexcept { return m_pipeline; }
+        EVK_NODISCARD VkPipelineLayout GetPipelineLayout() const noexcept { return m_pipelineLayout; }
+        EVK_NODISCARD const SR_UTILS_NS::Vector<VkPushConstantRange>& GetPushConstants() const noexcept { return m_pushConstants; }
+        /// Unique among all shaders, unlike addresses of vulkan objects it is never reused
         EVK_NODISCARD void* GetHandle() const noexcept;
-
-        void Bind(const VkCommandBuffer& cmd) const;
-
-        bool ReCreatePipeLine(Types::RenderPass renderPass);
 
     private:
         bool BuildLayouts();
+        EVK_NODISCARD VkPipelineColorBlendAttachmentState GetBlendState(uint32_t attachment, VkBool32 blendEnable) const;
 
     private:
-        struct {
-            VkPipelineVertexInputStateCreateInfo           m_inputState = { };
-            std::vector<VkVertexInputBindingDescription>   m_bindingDescriptions;
-            std::vector<VkVertexInputAttributeDescription> m_attributeDescriptions;
-        } m_vertices;
+        const Types::Device* m_device = nullptr;
+        Types::RenderPass m_renderPass;
+        /// not owned
+        VkPipelineCache m_cache = VK_NULL_HANDLE;
 
-        void*                                         m_handle              = nullptr;
-        const Types::Device*                          m_device              = nullptr;
-        Types::RenderPass                             m_renderPass          = { };
+        void* m_handle = nullptr;
 
-        VkDescriptorSetLayout                         m_descriptorSetLayout = VK_NULL_HANDLE;
-        std::vector<VkDescriptorSetLayoutBinding>     m_layoutBindings      = { };
+        VkPipeline m_pipeline = VK_NULL_HANDLE;
+        VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout m_descriptorSetLayout = VK_NULL_HANDLE;
 
-        bool                                          m_hasVertices         = false;
+        SR_UTILS_NS::Vector<VkPipelineShaderStageCreateInfo> m_shaderStages;
+        SR_UTILS_NS::Vector<VkDescriptorSetLayoutBinding> m_layoutBindings;
+        SR_UTILS_NS::Vector<VkPushConstantRange> m_pushConstants;
 
-        /** \brief cache is reference. */
-        VkPipelineCache                               m_cache               = VK_NULL_HANDLE;
-        VkPipeline                                    m_pipeline            = VK_NULL_HANDLE;
-        VkPipelineLayout                              m_pipelineLayout      = VK_NULL_HANDLE;
+        SR_UTILS_NS::Vector<VkVertexInputBindingDescription> m_vertexBindings;
+        SR_UTILS_NS::Vector<VkVertexInputAttributeDescription> m_vertexAttributes;
 
-        VkBool32                                      m_blendEnable         = VK_FALSE;
-        bool                                          m_colorWriteEnabled   = true;
-        VkBlendFactor                                 m_srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        VkBlendFactor                                 m_dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        VkBlendFactor                                 m_srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        VkBlendFactor                                 m_dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-
-        std::vector<VkPipelineShaderStageCreateInfo>  m_shaderStages        = { };
-        std::vector<VkShaderModule>                   m_shaderModules       = { };
-
-        std::vector<VkPushConstantRange>              m_pushConstants       = { };
-
-        VkPipelineInputAssemblyStateCreateInfo        m_inputAssemblyState  = { };
-        VkPipelineRasterizationStateCreateInfo        m_rasterizationState  = { };
-        VkPipelineDepthStencilStateCreateInfo         m_depthStencilState   = { };
-        VkPipelineViewportStateCreateInfo             m_viewportState       = { };
-        VkPipelineMultisampleStateCreateInfo          m_multisampleState    = { };
-        VkPipelineRasterizationLineStateCreateInfoEXT m_lineState           = { };
+        bool m_colorWriteEnabled = true;
+        VkBlendFactor m_srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        VkBlendFactor m_dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        VkBlendFactor m_srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        VkBlendFactor m_dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 
     };
 }

@@ -5,30 +5,10 @@
 #ifndef EVOVULKAN_VULKANCONVERTER_H
 #define EVOVULKAN_VULKANCONVERTER_H
 
-#include <EvoVulkan/Memory/Allocator.h>
+#include <EvoVulkan/Tools/VulkanDebug.h>
 
 namespace EvoVulkan::Tools::Convert {
-    EVK_MAYBE_UNUSED static VkMemoryPropertyFlags VmaMemoryUsageToVkMemoryProperty(VmaMemoryUsage usage) {
-        switch(usage)  {
-            case VMA_MEMORY_USAGE_GPU_ONLY:
-                return VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-            case VMA_MEMORY_USAGE_CPU_ONLY:
-                return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-            case VMA_MEMORY_USAGE_CPU_TO_GPU:
-                return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-            case VMA_MEMORY_USAGE_GPU_TO_CPU:
-                return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-            case VMA_MEMORY_USAGE_CPU_COPY:
-                return VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-            case VMA_MEMORY_USAGE_GPU_LAZILY_ALLOCATED:
-                return VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
-            case VMA_MEMORY_USAGE_UNKNOWN:
-            default:
-                return VK_MEMORY_PROPERTY_FLAG_BITS_MAX_ENUM;
-        }
-    }
-
-    EVK_MAYBE_UNUSED static std::string DescriptorTypeToString(VkDescriptorType type) {
+    EVK_MAYBE_UNUSED static const char* DescriptorTypeToString(VkDescriptorType type) {
         switch (type) {
             case VK_DESCRIPTOR_TYPE_SAMPLER: return "SAMPLER";
             case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: return "COMBINED_IMAGE_SAMPLER";
@@ -55,7 +35,7 @@ namespace EvoVulkan::Tools::Convert {
         }
     }
 
-    static std::string PresentModeToString(VkPresentModeKHR mode) {
+    EVK_MAYBE_UNUSED static const char* PresentModeToString(VkPresentModeKHR mode) {
         switch (mode) {
             case VK_PRESENT_MODE_IMMEDIATE_KHR: return "IMMEDIATE";
             case VK_PRESENT_MODE_MAILBOX_KHR: return "MAILBOX";
@@ -69,106 +49,6 @@ namespace EvoVulkan::Tools::Convert {
         }
     }
 
-    EVK_MAYBE_UNUSED static VkFormat CompressedFormatToDecodedFormat(VkFormat format) {
-        switch (format) {
-            case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
-            case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
-            case VK_FORMAT_BC2_SRGB_BLOCK:
-            case VK_FORMAT_BC3_SRGB_BLOCK:
-            case VK_FORMAT_BC7_SRGB_BLOCK:
-                return VK_FORMAT_R8G8B8A8_SRGB;
-
-            case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
-            case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
-            case VK_FORMAT_BC2_UNORM_BLOCK:
-            case VK_FORMAT_BC3_UNORM_BLOCK:
-            case VK_FORMAT_BC7_UNORM_BLOCK:
-                return VK_FORMAT_R8G8B8A8_UNORM;
-
-            case VK_FORMAT_BC4_UNORM_BLOCK:
-                return VK_FORMAT_R8_UNORM;
-            case VK_FORMAT_BC5_UNORM_BLOCK:
-                return VK_FORMAT_R8G8_UNORM;
-
-            case VK_FORMAT_BC4_SNORM_BLOCK:
-            case VK_FORMAT_BC5_SNORM_BLOCK:
-            case VK_FORMAT_EAC_R11G11_SNORM_BLOCK:
-            case VK_FORMAT_EAC_R11_SNORM_BLOCK:
-                VK_ERROR("Convert::CompressedFormatToDecodedFormat() : SNORM formats are not supported!");
-                return VK_FORMAT_UNDEFINED;
-
-            case VK_FORMAT_BC6H_SFLOAT_BLOCK:
-            case VK_FORMAT_BC6H_UFLOAT_BLOCK:
-                return VK_FORMAT_R16G16B16A16_SFLOAT;
-
-            case VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK:
-            case VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK:
-            case VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK:
-                return VK_FORMAT_R8G8B8A8_SRGB;
-
-            case VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK:
-            case VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK:
-            case VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK:
-                return VK_FORMAT_R8G8B8A8_UNORM;
-
-            case VK_FORMAT_EAC_R11_UNORM_BLOCK:
-                return VK_FORMAT_R16_SFLOAT;
-            case VK_FORMAT_EAC_R11G11_UNORM_BLOCK:
-                return VK_FORMAT_R16G16_SFLOAT;
-
-            case VK_FORMAT_ASTC_4x4_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_5x4_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_5x5_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_6x5_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_6x6_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_8x5_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_8x6_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_8x8_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_10x5_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_10x6_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_10x8_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_10x10_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_12x10_UNORM_BLOCK:
-            case VK_FORMAT_ASTC_12x12_UNORM_BLOCK:
-                return VK_FORMAT_R8G8B8A8_UNORM;
-
-            case VK_FORMAT_ASTC_4x4_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_5x4_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_5x5_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_6x5_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_6x6_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_8x5_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_8x6_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_8x8_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_10x5_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_10x6_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_10x8_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_10x10_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_12x10_SRGB_BLOCK:
-            case VK_FORMAT_ASTC_12x12_SRGB_BLOCK:
-                return VK_FORMAT_R8G8B8A8_SRGB;
-
-            case VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_5x4_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_5x5_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_6x5_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_6x6_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_8x5_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_8x6_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_8x8_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_10x5_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_10x6_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_10x8_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_10x10_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_12x10_SFLOAT_BLOCK_EXT:
-            case VK_FORMAT_ASTC_12x12_SFLOAT_BLOCK_EXT:
-                return VK_FORMAT_R16G16B16A16_SFLOAT;
-
-            default:
-                return VK_FORMAT_UNDEFINED;
-        }
-    }
-
     EVK_MAYBE_UNUSED static uint32_t SampleCountToInt(VkSampleCountFlagBits samples) {
         switch (samples) {
             case VK_SAMPLE_COUNT_1_BIT: return 1;
@@ -179,13 +59,13 @@ namespace EvoVulkan::Tools::Convert {
             case VK_SAMPLE_COUNT_32_BIT: return 32;
             case VK_SAMPLE_COUNT_64_BIT: return 64;
             default:
-                VK_HALT("Unknown sample count!");
+                VK_HALT("Convert::SampleCountToInt() : unknown sample count!");
                 return 1;
         }
     }
 
-    static VkSampleCountFlagBits IntToSampleCount(uint32_t i) {
-        switch (i) {
+    EVK_MAYBE_UNUSED static VkSampleCountFlagBits IntToSampleCount(uint32_t sampleCount) {
+        switch (sampleCount) {
             case 1: return VK_SAMPLE_COUNT_1_BIT;
             case 2: return VK_SAMPLE_COUNT_2_BIT;
             case 4: return VK_SAMPLE_COUNT_4_BIT;
@@ -194,34 +74,12 @@ namespace EvoVulkan::Tools::Convert {
             case 32: return VK_SAMPLE_COUNT_32_BIT;
             case 64: return VK_SAMPLE_COUNT_64_BIT;
             default:
-                VK_HALT("Unknown sample count!");
+                VK_HALT("Convert::IntToSampleCount() : unknown sample count: {}", sampleCount);
                 return VK_SAMPLE_COUNT_1_BIT;
         }
     }
 
-    EVK_MAYBE_UNUSED static std::string present_mode_khr_to_string(const VkPresentModeKHR present_mode) {
-        switch (present_mode) {
-            case VK_PRESENT_MODE_IMMEDIATE_KHR:
-                return "VK_PRESENT_MODE_IMMEDIATE_KHR";
-            case VK_PRESENT_MODE_MAILBOX_KHR:
-                return "VK_PRESENT_MODE_MAILBOX_KHR";
-            case VK_PRESENT_MODE_FIFO_KHR:
-                return "VK_PRESENT_MODE_FIFO_KHR";
-            case VK_PRESENT_MODE_FIFO_RELAXED_KHR:
-                return "VK_PRESENT_MODE_FIFO_RELAXED_KHR";
-            case VK_PRESENT_MODE_SHARED_DEMAND_REFRESH_KHR:
-                return "VK_PRESENT_MODE_SHARED_DEMAND_REFRESH_KHR";
-            case VK_PRESENT_MODE_SHARED_CONTINUOUS_REFRESH_KHR:
-                return "VK_PRESENT_MODE_SHARED_CONTINUOUS_REFRESH_KHR";
-            default:
-                break;
-        }
-
-        // If no name can be found, convert the present mode's value to std::string and return it.
-        return std::to_string(present_mode);
-    }
-
-    EVK_MAYBE_UNUSED static std::string physical_device_type_to_string(const VkPhysicalDeviceType gpu_type) {
+    EVK_MAYBE_UNUSED static const char* physical_device_type_to_string(const VkPhysicalDeviceType gpu_type) {
         switch (gpu_type) {
             case VK_PHYSICAL_DEVICE_TYPE_OTHER:
                 return "VK_PHYSICAL_DEVICE_TYPE_OTHER";
@@ -234,23 +92,11 @@ namespace EvoVulkan::Tools::Convert {
             case VK_PHYSICAL_DEVICE_TYPE_CPU:
                 return "VK_PHYSICAL_DEVICE_TYPE_CPU";
             default:
-                break;
+                return "UNKNOWN_PHYSICAL_DEVICE_TYPE";
         }
-
-        // If no name can be found, convert the physical device type value to a std::string and return it.
-        return std::to_string(gpu_type);
     }
 
-    EVK_MAYBE_UNUSED static std::string address_to_string(const uint64_t address) {
-        std::stringstream ss;
-        ss << "0x"
-           << std::hex << std::uppercase
-           << std::setw(16) << std::setfill('0')
-           << address;
-        return ss.str();
-    }
-
-    EVK_MAYBE_UNUSED static std::string address_type_to_string(VkDeviceFaultAddressTypeEXT type) {
+    EVK_MAYBE_UNUSED static const char* address_type_to_string(VkDeviceFaultAddressTypeEXT type) {
         switch (type) {
             case VK_DEVICE_FAULT_ADDRESS_TYPE_NONE_EXT: return "NONE";
             case VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_EXT: return "READ_INVALID";
@@ -263,7 +109,7 @@ namespace EvoVulkan::Tools::Convert {
         }
     }
 
-    EVK_MAYBE_UNUSED static std::string color_space_to_string(const VkColorSpaceKHR color_space) {
+    EVK_MAYBE_UNUSED static const char* color_space_to_string(const VkColorSpaceKHR color_space) {
         switch (color_space) {
             case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR:
                 return "VK_COLOR_SPACE_SRGB_NONLINEAR_KHR";
@@ -288,14 +134,11 @@ namespace EvoVulkan::Tools::Convert {
             case VK_COLOR_SPACE_HDR10_HLG_EXT:
                 return "VK_COLOR_SPACE_HDR10_HLG_EXT";
             default:
-                break;
+                return "UNKNOWN_COLOR_SPACE";
         }
-
-        // If no name can be found, convert the color space value to a std::string and return it.
-        return std::to_string(color_space);
     }
 
-    EVK_MAYBE_UNUSED static std::string format_to_string(const VkFormat format) {
+    EVK_MAYBE_UNUSED static const char* format_to_string(const VkFormat format) {
         switch (format) {
             case VK_FORMAT_UNDEFINED:
                 return "VK_FORMAT_UNDEFINED";
@@ -780,14 +623,11 @@ namespace EvoVulkan::Tools::Convert {
             case VK_FORMAT_ASTC_12x12_SFLOAT_BLOCK_EXT:
                 return "VK_FORMAT_ASTC_12x12_SFLOAT_BLOCK_EXT";
             default:
-                break;
+                return "UNKNOWN_FORMAT";
         }
-
-        // If not name can be found, convert the format value to std::string and return it.
-        return std::to_string(format);
     }
 
-    EVK_MAYBE_UNUSED static std::string result_to_string(const VkResult result) {
+    EVK_MAYBE_UNUSED static const char* result_to_string(const VkResult result) {
         switch (result) {
             case VK_SUCCESS:
                 return "VK_SUCCESS";
@@ -850,14 +690,11 @@ namespace EvoVulkan::Tools::Convert {
             case VK_ERROR_UNKNOWN:
                 return "VK_ERROR_UNKNOWN";
             default:
-                break;
+                return "Unknown";
         }
-
-        // Don't forget to offer a default value.
-        return "Unknown";
     }
 
-    EVK_MAYBE_UNUSED static std::string result_to_description(const VkResult result) {
+    EVK_MAYBE_UNUSED static const char* result_to_description(const VkResult result) {
         switch (result) {
             case VK_SUCCESS:
                 return "Command successfully completed";
@@ -898,7 +735,7 @@ namespace EvoVulkan::Tools::Convert {
             case VK_ERROR_FORMAT_NOT_SUPPORTED:
                 return "A requested format is not supported on this device.";
             case VK_ERROR_FRAGMENTED_POOL:
-                return "A pool allocation has failed due to fragmentation of the pool�s memory. This must only be returned if "
+                return "A pool allocation has failed due to fragmentation of the pool's memory. This must only be returned if "
                        "no attempt to allocate host or device memory was made to accommodate the new allocation. This should "
                        "be returned in preference to VK_ERROR_OUT_OF_POOL_MEMORY, but only if the implementation is certain "
                        "that the pool allocation failure was due to fragmentation.";
@@ -929,89 +766,14 @@ namespace EvoVulkan::Tools::Convert {
                 return "A buffer creation failed because the requested address is not available.";
             case VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT:
                 return "An operation on a swapchain created with VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT "
-                       "failed as it did not have exlusive full-screen access. This may occur due to implementation-dependent "
-                       "reasons, outside of  the application�s control.";
+                       "failed as it did not have exclusive full-screen access. This may occur due to implementation-dependent "
+                       "reasons, outside of the application's control.";
             case VK_ERROR_UNKNOWN:
                 return "An unknown error has occurred; either the application has provided invalid input, or an implementation "
                        "failure has occurred.";
             default:
-                break;
+                return "Unknown";
         }
-
-        // Don't forget to offer a default value.
-        return "Unknown";
-    }
-
-    EVK_MAYBE_UNUSED static std::string queue_flag_bit_to_string(const VkQueueFlagBits bit) {
-        switch (bit) {
-            case VK_QUEUE_GRAPHICS_BIT:
-                return "VK_QUEUE_GRAPHICS_BIT";
-                break;
-            case VK_QUEUE_COMPUTE_BIT:
-                return "VK_QUEUE_COMPUTE_BIT";
-                break;
-            case VK_QUEUE_TRANSFER_BIT:
-                return "VK_QUEUE_TRANSFER_BIT";
-                break;
-            case VK_QUEUE_SPARSE_BINDING_BIT:
-                return "VK_QUEUE_SPARSE_BINDING_BIT";
-                break;
-            case VK_QUEUE_PROTECTED_BIT:
-                return "VK_QUEUE_PROTECTED_BIT";
-                break;
-            case VK_QUEUE_FLAG_BITS_MAX_ENUM:
-                return "VK_QUEUE_FLAG_BITS_MAX_ENUM";
-                break;
-            default:
-                break;
-        }
-
-        // Don't forget to offer a default value.
-        return "Unknown";
-    }
-
-    EVK_MAYBE_UNUSED static std::string memory_property_flag_to_string(const VkMemoryPropertyFlags bit) {
-        switch (bit) {
-            case VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:
-                return "VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT";
-            case VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT:
-                return "VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT";
-            case VK_MEMORY_PROPERTY_HOST_COHERENT_BIT:
-                return "VK_MEMORY_PROPERTY_HOST_COHERENT_BIT";
-            case VK_MEMORY_PROPERTY_HOST_CACHED_BIT:
-                return "VK_MEMORY_PROPERTY_HOST_CACHED_BIT";
-            case VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT:
-                return "VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT";
-            case VK_MEMORY_PROPERTY_PROTECTED_BIT:
-                return "VK_MEMORY_PROPERTY_PROTECTED_BIT";
-            case VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD:
-                return "VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD";
-            case VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD:
-                return "VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD";
-            case VK_MEMORY_PROPERTY_FLAG_BITS_MAX_ENUM:
-                return "VK_MEMORY_PROPERTY_FLAG_BITS_MAX_ENUM";
-            default:
-                break;
-        }
-
-        // Don't forget to offer a default value.
-        return "Unknown";
-    }
-
-    EVK_MAYBE_UNUSED static std::string memory_heap_flag_to_string(const VkMemoryHeapFlagBits bit) {
-        switch (bit) {
-            case VK_MEMORY_HEAP_DEVICE_LOCAL_BIT:
-                return "VK_MEMORY_HEAP_DEVICE_LOCAL_BIT";
-            case VK_MEMORY_HEAP_MULTI_INSTANCE_BIT: // same as VK_MEMORY_HEAP_MULTI_INSTANCE_BIT_KHR
-                return "VK_MEMORY_HEAP_MULTI_INSTANCE_BIT";
-            case VK_MEMORY_HEAP_FLAG_BITS_MAX_ENUM:
-                return "VK_MEMORY_HEAP_FLAG_BITS_MAX_ENUM";
-            default:
-                break;
-        }
-
-        // Don't forget to offer a default value.
-        return "Unknown";
     }
 }
 

@@ -5,44 +5,42 @@
 #ifndef SR_ENGINE_FRAMEBUFFERLAYER_H
 #define SR_ENGINE_FRAMEBUFFERLAYER_H
 
-#include <EvoVulkan/Types/Device.h>
-#include <EvoVulkan/Types/Image.h>
-#include <EvoVulkan/Tools/VulkanInitializers.h>
-#include <EvoVulkan/Tools/VulkanTools.h>
 #include <EvoVulkan/Complexes/FrameBufferAttachment.h>
 
 namespace EvoVulkan::Complexes {
     class FrameBuffer;
 
     class FrameBufferLayer : public Tools::NonCopyable {
-        using Attachment = std::unique_ptr<FrameBufferAttachment>;
-        using Attachments = std::vector<Attachment>;
+        using Attachment = FrameBufferAttachment::Ptr;
+        using Attachments = SR_UTILS_NS::Vector<Attachment>;
     public:
-        explicit FrameBufferLayer(FrameBuffer* pFrameBuffer, uint32_t index, FrameBufferAttachment* pDepth, uint32_t layerCount);
+        explicit FrameBufferLayer(const FrameBuffer* pFrameBuffer);
         ~FrameBufferLayer() override;
 
     public:
-        EVK_NODISCARD bool Initialize();
+        /// pDepthArray - common depth image of all layers, nullptr - the layer creates its own depth
+        bool Initialize(uint32_t index, const FrameBufferAttachment* pDepthArray);
+        /// Requires initialized attachments and a render pass of the frame buffer
+        bool CreateVulkanFrameBuffer();
 
-        EVK_NODISCARD Attachment& GetDepthAttachment() { return m_depthAttachment; }
-        EVK_NODISCARD Attachment& GetDepthResolveAttachment() { return m_depthResolveAttachment; }
-        EVK_NODISCARD Attachments& GetColorAttachments() { return m_colorAttachments; }
-        EVK_NODISCARD Attachments& GetResolveAttachments() { return m_resolveAttachments; }
-        EVK_NODISCARD const VkFramebuffer& GetFramebuffer() { return m_vkFrameBuffer; }
-        EVK_NODISCARD const VkRenderPass GetRenderPass() const;
+        /// The depth resolve if it exists: shaders can't read a multisampled depth as a usual texture
+        EVK_NODISCARD const FrameBufferAttachment* GetReadableDepthAttachment() const;
 
-        void SetFrameBuffer(VkFramebuffer vkFrameBuffer) { m_vkFrameBuffer = vkFrameBuffer; }
+        EVK_NODISCARD const Attachment& GetDepthAttachment() const { return m_depthAttachment; }
+        EVK_NODISCARD const Attachments& GetColorAttachments() const { return m_colorAttachments; }
+        EVK_NODISCARD const Attachments& GetResolveAttachments() const { return m_resolveAttachments; }
+        EVK_NODISCARD VkFramebuffer GetFramebuffer() const { return m_vkFrameBuffer; }
+        EVK_NODISCARD VkRenderPass GetRenderPass() const;
 
     private:
-        FrameBufferAttachment* m_depthArray = nullptr;
+        const FrameBuffer* m_frameBuffer = nullptr;
+
         Attachments m_colorAttachments;
         Attachments m_resolveAttachments;
         Attachment m_depthAttachment;
         Attachment m_depthResolveAttachment;
+
         VkFramebuffer m_vkFrameBuffer = VK_NULL_HANDLE;
-        FrameBuffer* m_frameBuffer = nullptr;
-        uint32_t m_index = 0;
-        uint32_t m_layerCount = 1;
 
     };
 }

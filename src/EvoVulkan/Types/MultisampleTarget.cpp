@@ -6,141 +6,118 @@
 #include <EvoVulkan/Types/MultisampleTarget.h>
 #include <EvoVulkan/Tools/VulkanTools.h>
 
-EvoVulkan::Types::MultisampleTarget *EvoVulkan::Types::MultisampleTarget::Create(
-    EvoVulkan::Types::Device *device,
-    Memory::Allocator* allocator,
-    Types::CmdPool* cmdPool,
-    Swapchain* swapchain,
-    uint32_t w, uint32_t h,
-    const std::vector<VkFormat>& formats,
-    uint8_t sampleCount,
-    uint32_t layersCount,
-    VkImageAspectFlags depthAspect,
-    VkFormat depthFormat
-) {
-    if (sampleCount == 0) {
-        sampleCount = device->GetMSAASamplesCount();
-    }
+namespace EvoVulkan::Types {
+    MultisampleTarget* MultisampleTarget::Create(
+        Device* pDevice,
+        Memory::Allocator* pAllocator,
+        CmdPool* pCmdPool,
+        uint32_t width,
+        uint32_t height,
+        const SR_UTILS_NS::Vector<VkFormat>& formats,
+        uint8_t sampleCount,
+        uint32_t layersCount,
+        VkImageAspectFlags depthAspect,
+        VkFormat depthFormat
+    ) {
+        auto&& pMultisample = new MultisampleTarget();
 
-    auto&& pMultiSample = new MultisampleTarget();
+        pMultisample->m_device = pDevice;
+        pMultisample->m_allocator = pAllocator;
+        pMultisample->m_cmdPool = pCmdPool;
+        pMultisample->m_formats = formats;
+        pMultisample->m_sampleCount = sampleCount == 0 ? pDevice->GetMSAASamplesCount() : sampleCount;
+        pMultisample->m_depthAspect = depthAspect;
+        pMultisample->m_depthFormat = depthFormat;
+        pMultisample->m_layersCount = layersCount;
 
-    pMultiSample->m_device        = device;
-    pMultiSample->m_allocator     = allocator;
-    pMultiSample->m_swapchain     = swapchain;
-    pMultiSample->m_cmdPool       = cmdPool;
-    pMultiSample->m_countResolves = formats.size();
-    pMultiSample->m_formats       = formats;
-    pMultiSample->m_sampleCount   = sampleCount;
-    pMultiSample->m_depthAspect   = depthAspect;
-    pMultiSample->m_depthFormat   = depthFormat;
-    pMultiSample->m_layersCount   = layersCount;
-
-    if (!pMultiSample->ReCreate(w, h)) {
-        VK_ERROR("MultisampleTarget::Create() : failed to re-create multisample!");
-        return nullptr;
-    }
-
-    return pMultiSample;
-}
-
-bool EvoVulkan::Types::MultisampleTarget::ReCreate(uint32_t width, uint32_t height) {
-    VK_LOG("MultisampleTarget::ReCreate() : re-create multisample..."
-           "\n\tWidth: " + std::to_string(width) + "\n\tHeight: " + std::to_string(height)
-    );
-
-    Destroy();
-
-    m_width = width;
-    m_height = height;
-
-    auto&& imageCI = Types::ImageCreateInfo(
-        m_allocator, m_cmdPool, m_width, m_height, 1, VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_FORMAT_UNDEFINED /** format */,
-        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT /** usage */,
-        m_sampleCount,
-        false /** cpu usage */,
-        1 /** mip levels */,
-        m_layersCount
-    );
-
-    //! ----------------------------------- Color resolve target -----------------------------------
-
-    if (m_sampleCount > 1 && m_countResolves > 0) {
-        if (!m_device->IsMultiSamplingEnabled()) {
-            VK_ERROR("MultisampleTarget::ReCreate() : multisampling is unsupported!");
-            return false;
+        if (!pMultisample->ReCreate(width, height)) {
+            VK_ERROR("MultisampleTarget::Create() : failed to re-create multisample!");
+            pMultisample->Destroy();
+            pMultisample->Free();
+            return nullptr;
         }
 
-        m_resolves = (Image*)malloc(sizeof(Image) * m_countResolves);
+        return pMultisample;
+    }
 
-        for (uint32_t i = 0; i < m_countResolves; ++i) {
-            imageCI.format = m_formats[i];
+    bool MultisampleTarget::ReCreate(uint32_t width, uint32_t height) {
+        EVK_TRACY_ZONE;
+        VK_LOG("MultisampleTarget::ReCreate() : re-create multisample...\n\tWidth: {}\n\tHeight: {}", width, height);
 
-            if (!(m_resolves[i].m_image = Types::Image::Create(imageCI)).Valid()) {
-                VK_ERROR("MultisampleTarget::ReCreate() : failed to create resolve image!");
+        Destroy();
+
+        m_width = width;
+        m_height = height;
+
+        if (m_sampleCount > 1 && !m_formats.empty()) {
+            if (!m_device->IsMultiSamplingEnabled()) {
+                VK_ERROR("MultisampleTarget::ReCreate() : multisampling is unsupported!");
                 return false;
             }
 
-            m_resolves[i].m_view = Tools::CreateImageView(m_resolves[i].m_image, m_resolves[i].m_image.GetAspect(), m_layersCount > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, 0);
-            if (m_resolves[i].m_view == VK_NULL_HANDLE) {
-                VK_ERROR("MultisampleTarget::ReCreate() : failed to create resolve image view!");
+            m_resolves.resize(m_formats.size());
+            for (uint32_t i = 0; i < m_formats.size(); ++i) {
+                if (!CreateTarget(m_resolves[i], m_formats[i], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+                    VK_ERROR("MultisampleTarget::ReCreate() : failed to create resolve target!");
+                    return false;
+                }
+            }
+        }
+
+        if (m_depthAspect != Tools::Initializers::EVK_IMAGE_ASPECT_NONE && m_depthFormat != VK_FORMAT_UNDEFINED) {
+            if (!CreateTarget(m_depth, m_depthFormat, m_depthAspect, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+                VK_ERROR("MultisampleTarget::ReCreate() : failed to create depth target!");
                 return false;
             }
         }
+
+        return true;
     }
 
-    //! ----------------------------------- Depth target -----------------------------------
+    void MultisampleTarget::Destroy() {
+        for (auto&& resolve : m_resolves) {
+            DestroyTarget(resolve);
+        }
+        m_resolves.clear();
 
-    if (m_depthAspect != EvoVulkan::Tools::Initializers::EVK_IMAGE_ASPECT_NONE && m_depthFormat != VK_FORMAT_UNDEFINED) {
-        imageCI.format = m_depthFormat;
-        imageCI.aspect = m_depthAspect;
-        imageCI.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        DestroyTarget(m_depth);
+    }
 
-        if (!(m_depth.m_image = Types::Image::Create(imageCI)).Valid()) {
-            VK_ERROR("MultisampleTarget::ReCreate() : failed to create depth image!");
+    bool MultisampleTarget::CreateTarget(Target& target, VkFormat format, VkImageAspectFlags aspect, VkImageUsageFlags usage) const {
+        ImageCreateInfo imageCreateInfo;
+        imageCreateInfo.pAllocator = m_allocator;
+        imageCreateInfo.pPool = m_cmdPool;
+        imageCreateInfo.width = m_width;
+        imageCreateInfo.height = m_height;
+        imageCreateInfo.aspect = aspect;
+        imageCreateInfo.format = format;
+        imageCreateInfo.usage = usage;
+        imageCreateInfo.sampleCount = m_sampleCount;
+        imageCreateInfo.arrayLayers = m_layersCount;
+
+        target.m_image = Image::Create(imageCreateInfo);
+        if (!target.m_image.Valid()) {
             return false;
         }
 
-        m_depth.m_view = Tools::CreateImageView(m_depth.m_image, m_depth.m_image.GetAspect(), m_layersCount > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, 0);
-        if (m_depth.m_view == VK_NULL_HANDLE) {
-            VK_ERROR("MultisampleTarget::ReCreate() : failed to create depth image view!");
-            return false;
+        const VkImageViewType viewType = m_layersCount > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+        target.m_view = Tools::CreateImageView(target.m_image, aspect, viewType, 0);
+
+        return target.m_view != VK_NULL_HANDLE;
+    }
+
+    void MultisampleTarget::DestroyTarget(Target& target) const {
+        if (target.m_view != VK_NULL_HANDLE) {
+            vkDestroyImageView(*m_device, target.m_view, nullptr);
+            target.m_view = VK_NULL_HANDLE;
+        }
+
+        if (target.m_image.Valid()) {
+            m_allocator->FreeImage(target.m_image);
         }
     }
 
-    return true;
-}
-
-void EvoVulkan::Types::MultisampleTarget::Destroy() {
-    /// Destroy MSAA target
-    if (m_resolves) {
-        for (uint32_t i = 0; i < m_countResolves; ++i) {
-            if (m_resolves[i].m_image && m_resolves[i].m_view && m_resolves[i].m_image.Valid()) {
-                vkDestroyImageView(*m_device, m_resolves[i].m_view, nullptr);
-                m_allocator->FreeImage(m_resolves[i].m_image);
-                m_resolves[i].m_view = VK_NULL_HANDLE;
-            }
-        }
-        free(m_resolves);
-        m_resolves = nullptr;
-        /// m_countResolves = don't touch
+    VkImageView MultisampleTarget::GetResolve(uint32_t id) const noexcept {
+        return id < m_resolves.size() ? m_resolves[id].m_view : VK_NULL_HANDLE;
     }
-
-    if (m_depth.m_image && m_depth.m_view && m_depth.m_image.Valid()) {
-        vkDestroyImageView(*m_device, m_depth.m_view, nullptr);
-        m_allocator->FreeImage(m_depth.m_image);
-        m_depth.m_view = VK_NULL_HANDLE;
-    }
-}
-
-VkImageView EvoVulkan::Types::MultisampleTarget::GetResolve(const uint32_t &id) const noexcept {
-    if (m_sampleCount <= 1) {
-        return VK_NULL_HANDLE;
-    }
-
-    return m_resolves[id].m_view;
-}
-
-void EvoVulkan::Types::MultisampleTarget::SetSampleCount(uint8_t sampleCount) {
-    m_sampleCount = sampleCount;
 }

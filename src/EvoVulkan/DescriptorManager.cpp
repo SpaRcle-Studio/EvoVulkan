@@ -6,103 +6,89 @@
 #include <EvoVulkan/Types/Device.h>
 #include <EvoVulkan/Types/DescriptorPool.h>
 #include <EvoVulkan/Tools/VulkanDebug.h>
-#include <EvoVulkan/Tools/FileSystem.h>
 
 namespace EvoVulkan::Core {
-    Types::DescriptorSet DescriptorManager::AllocateDescriptorSet(VkDescriptorSetLayout layout, const RequestTypes& requestTypes, bool reallocate) {
+    DescriptorManager* DescriptorManager::Create(const Types::Device* pDevice) {
+        auto&& pManager = new DescriptorManager();
+        pManager->m_device = pDevice;
+        return pManager;
+    }
+
+    Types::DescriptorSet DescriptorManager::AllocateDescriptorSet(VkDescriptorSetLayout layout, const RequestTypes& requestTypes) {
         EVK_TRACY_ZONE;
 
-        auto&& pFound = reallocate ? nullptr : FindDescriptorPool(layout, requestTypes);
-        Types::DescriptorPool* pPool = pFound;
+        if (auto&& pPool = FindDescriptorPool(layout, requestTypes)) {
+            auto&& [result, descriptorSet] = pPool->Allocate();
+            if (result == VK_SUCCESS) {
+                return descriptorSet;
+            }
 
-        if (!pPool) {
-            /// VK_LOG("DescriptorPool::Create() : create new descriptor pool. Total: " + std::to_string(m_pools.size() + 1));
-            pPool = AllocateDescriptorPool(layout, requestTypes);
+            /// the driver may run out of the pool memory before maxSets is reached
+            if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL) {
+                VK_ERROR("DescriptorManager::AllocateDescriptorSet() : failed to allocate vulkan descriptor set!\n\tReason: {}\n\tDescription: {}",
+                    Tools::Convert::result_to_string(result), Tools::Convert::result_to_description(result));
+                return Types::DescriptorSet();
+            }
         }
 
+        auto&& pPool = AllocateDescriptorPool(layout, requestTypes);
         if (!pPool) {
-            VK_ERROR("DescriptorManager::AllocateDescriptorSets() : failed to allocate descriptor pool!");
+            VK_ERROR("DescriptorManager::AllocateDescriptorSet() : failed to allocate descriptor pool!");
             return Types::DescriptorSet();
         }
 
-        auto&& [result, set] = pPool->Allocate();
-
-        switch (result) {
-            case VK_SUCCESS:
-                /// all good, return
-                return set;
-            case VK_ERROR_FRAGMENTED_POOL:
-                VK_ERROR("DescriptorManager::AllocateDescriptorSet(): descriptor pool is fragmented!");
-                return Types::DescriptorSet();
-            case VK_ERROR_OUT_OF_POOL_MEMORY:
-                if (!reallocate) {
-                    VK_ERROR("DescriptorManager::AllocateDescriptorSet(): out of memory descriptor pool! Trying to reallocate pool...");
-                    return AllocateDescriptorSet(layout, requestTypes, true);
-                }
-                else {
-                    VK_ERROR("DescriptorManager::AllocateDescriptorSet(): out of memory descriptor pool!");
-                }
-                EVK_FALLTHROUGH;
-            default:
-                VK_ERROR("DescriptorManager::AllocateDescriptorSet() : failed to allocate vulkan descriptor set!"
-                         "\n\tReason: " + Tools::Convert::result_to_string(result) +
-                         "\n\tDescription: " + Tools::Convert::result_to_description(result));
-                /// unrecoverable error
-                return Types::DescriptorSet();
-        }
-    }
-
-    void EvoVulkan::Core::DescriptorManager::Reset() {
-        VK_INFO("DescriptorManager::Reset() : reset all descriptor pools!");
-
-        for (auto&& pPool : m_pools) {
-            delete pPool;
+        auto&& [result, descriptorSet] = pPool->Allocate();
+        if (result != VK_SUCCESS) {
+            VK_ERROR("DescriptorManager::AllocateDescriptorSet() : failed to allocate vulkan descriptor set from a new pool!\n\tReason: {}\n\tDescription: {}",
+                Tools::Convert::result_to_string(result), Tools::Convert::result_to_description(result));
+            return Types::DescriptorSet();
         }
 
-        m_pools.clear();
+        return descriptorSet;
     }
 
-    bool EvoVulkan::Core::DescriptorManager::FreeDescriptorSet(Types::DescriptorSet* descriptorSet) {
-        if (!descriptorSet || !descriptorSet->Valid()) {
+    bool DescriptorManager::FreeDescriptorSet(Types::DescriptorSet* pDescriptorSet) {
+        if (!pDescriptorSet || !pDescriptorSet->Valid()) {
             VK_ERROR("DescriptorManager::FreeDescriptorSet() : descriptor set is nullptr!");
             return false;
         }
 
-        /// берем не по ссылке, чтобы случайно не затереть при вызове Reset
-        Types::DescriptorPool* pool = descriptorSet->pPool;
+        Types::DescriptorPool* pPool = pDescriptorSet->pPool;
 
-        if (pool->GetLayout() != descriptorSet->layout) {
+        if (pPool->GetLayout() != pDescriptorSet->layout) {
             VK_ERROR("DescriptorManager::FreeDescriptorSet() : layouts are different! Something went wrong!");
             return false;
         }
 
-        if (pool->Free(*descriptorSet) != VK_SUCCESS) {
+        if (pPool->Free(*pDescriptorSet) != VK_SUCCESS) {
             VK_ERROR("DescriptorManager::FreeDescriptorSet() : failed to free descriptor set!");
         }
 
-        descriptorSet->Reset();
+        pDescriptorSet->Reset();
 
-        if (pool->GetUsageCount() == 0) {
-            VK_LOG("DescriptorPool::FreeDescriptorSet() : free empty descriptor pool. Total: " + std::to_string(m_pools.size() - 1));
-            m_pools.erase(pool);
-            delete pool;
+        if (pPool->GetUsageCount() == 0) {
+            m_pools.erase(m_pools.find(pPool));
+            delete pPool;
+            VK_LOG("DescriptorManager::FreeDescriptorSet() : free empty descriptor pool. Total: {}", m_pools.size());
         }
 
         return true;
     }
 
+    void DescriptorManager::Reset() {
+        VK_INFO("DescriptorManager::Reset() : reset all descriptor pools!");
+
+        for (auto&& pPool : m_pools) {
+            delete pPool;
+        }
+        m_pools.clear();
+    }
+
     void DescriptorManager::Free() {
         VK_LOG("DescriptorManager::Free() : free descriptor manager pointer...");
 
-        if (!m_pools.empty()) {
-            std::string str;
-            uint32_t index = 0;
-            for (const auto& pool : m_pools) {
-                str += "\n\t[" + std::to_string(index) + "] = " + std::to_string(pool->GetUsageCount()) + " descriptor sets";
-                ++index;
-            }
-
-            VK_WARN("DescriptorManager::Free() : not all descriptor pools have been freed!" + str);
+        for (auto&& pPool : m_pools) {
+            VK_WARN("DescriptorManager::Free() : descriptor pool has not been freed! Descriptor sets: {}", pPool->GetUsageCount());
         }
 
         Reset();
@@ -110,32 +96,25 @@ namespace EvoVulkan::Core {
         delete this;
     }
 
-    DescriptorManager *DescriptorManager::Create(const EvoVulkan::Types::Device *device) {
+    Types::DescriptorPool* DescriptorManager::AllocateDescriptorPool(VkDescriptorSetLayout layout, const RequestTypes& requestTypes) {
         EVK_TRACY_ZONE;
 
-        auto&& manager = new DescriptorManager();
-        manager->m_device = device;
-        return manager;
-    }
+        constexpr uint32_t maxSets = 1000;
 
-    Types::DescriptorPool *DescriptorManager::AllocateDescriptorPool(VkDescriptorSetLayout layout, const RequestTypes &requestTypes) {
-        EVK_TRACY_ZONE;
-
-        auto&& pool = Types::DescriptorPool::Create(m_device, 1000, layout, requestTypes);
-
-        if (pool) {
-            m_pools.insert(pool);
+        auto&& pPool = Types::DescriptorPool::Create(m_device, maxSets, layout, requestTypes);
+        if (pPool) {
+            m_pools.emplace_back(pPool);
         }
 
-        return pool;
+        return pPool;
     }
 
-    Types::DescriptorPool *DescriptorManager::FindDescriptorPool(VkDescriptorSetLayout layout, const RequestTypes &requestTypes) {
+    Types::DescriptorPool* DescriptorManager::FindDescriptorPool(VkDescriptorSetLayout layout, const RequestTypes& requestTypes) const {
         EVK_TRACY_ZONE;
 
-        for (auto&& pool : m_pools) {
-            if (!pool->IsOutOfMemory() && layout == pool->GetLayout() && pool->Equal(requestTypes)) {
-                return pool;
+        for (auto&& pPool : m_pools) {
+            if (!pPool->IsOutOfMemory() && layout == pPool->GetLayout() && pPool->Equal(requestTypes)) {
+                return pPool;
             }
         }
 

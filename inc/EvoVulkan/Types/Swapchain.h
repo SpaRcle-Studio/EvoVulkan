@@ -10,12 +10,11 @@
 namespace EvoVulkan::Types {
     class Device;
     class Surface;
-    class CmdBuffer;
-    class CmdPool;
 
-    struct DLL_EVK_EXPORT SwapChainBuffer {
-        VkImage     m_image;
-        VkImageView m_view;
+    struct SwapChainBuffer {
+        /// owned by the swapchain
+        VkImage m_image = VK_NULL_HANDLE;
+        VkImageView m_view = VK_NULL_HANDLE;
     };
 
     class DLL_EVK_EXPORT Swapchain : public IVkObject {
@@ -26,58 +25,38 @@ namespace EvoVulkan::Types {
         ~Swapchain() override;
 
         static Swapchain* Create(
-                const VkInstance& instance,
-                Surface* surface,
-                Device* device,
-                CmdPool* pCmdPool,
-                bool vsync,
-                uint32_t width,
-                uint32_t height,
-                uint32_t imagesCount);
+            VkInstance instance,
+            Surface* pSurface,
+            Device* pDevice,
+            bool vsync,
+            uint32_t width,
+            uint32_t height,
+            uint32_t imagesCount
+        );
 
     public:
-        bool SurfaceIsAvailable();
-
         bool ReSetup(uint32_t width, uint32_t height, uint32_t countImages);
         void ReleaseSurface();
         bool ResumeSurface(uint32_t width, uint32_t height, uint32_t countImages);
 
         void SetVSync(bool vsync);
 
-        EVK_NODISCARD SwapChainBuffer* GetBuffers() const { return m_buffers; }
+        EVK_NODISCARD bool SurfaceIsAvailable() const;
+        EVK_NODISCARD bool IsReady() const override;
+        EVK_NODISCARD bool IsVSyncEnabled() const { return m_vsync; }
+        EVK_NODISCARD bool IsDirty() const { return m_dirty; }
         EVK_NODISCARD uint32_t GetSurfaceWidth() const { return m_surfaceWidth; }
         EVK_NODISCARD uint32_t GetSurfaceHeight() const { return m_surfaceHeight; }
         EVK_NODISCARD VkFormat GetColorFormat() const { return m_colorFormat; }
-        EVK_NODISCARD uint32_t GetCountImages() const { return m_swapchainImages.size(); }
-        EVK_NODISCARD VkColorSpaceKHR GetColorSpace() const { return m_colorSpace; }
-        EVK_NODISCARD bool IsVSyncEnabled() const { return m_vsync; }
-        EVK_NODISCARD bool IsDirty() const { return m_dirty; }
-        EVK_NODISCARD bool IsReady() const override;
-        EVK_NODISCARD const std::vector<VkImage>& GetSwapchainImages() const { return m_swapchainImages; }
+        EVK_NODISCARD const SR_UTILS_NS::Vector<SwapChainBuffer>& GetBuffers() const { return m_buffers; }
+        EVK_NODISCARD uint32_t GetCountImages() const { return static_cast<uint32_t>(m_buffers.size()); }
 
     public:
-        /**
-        * Acquires the next image in the swap chain
-        *
-        * @param presentCompleteSemaphore (Optional) Semaphore that is signaled when the image is ready for use
-        * @param imageIndex Pointer to the image index that will be increased if the next image could be acquired
-        *
-        * @note The function will always wait until the next image has been acquired by setting timeout to UINT64_MAX
-        *
-        * @return VkResult of the image acquisition
-        */
-        VkResult AcquireNextImage(VkSemaphore presentCompleteSemaphore, uint32_t *imageIndex) const;
+        /// Waits without a timeout until an image is available (on Android - not longer than 100 ms)
+        VkResult AcquireNextImage(VkSemaphore presentCompleteSemaphore, uint32_t* pImageIndex) const;
 
-        /**
-        * Queue an image for presentation
-        *
-        * @param queue Presentation queue for presenting the image
-        * @param imageIndex Index of the swapchain image to queue for presentation
-        * @param waitSemaphore (Optional) Semaphore that is waited on before the image is presented (only used if != VK_NULL_HANDLE)
-        *
-        * @return VkResult of the queue presentation
-        */
-        EVK_INLINE VkResult QueuePresent(VkQueue queue, uint32_t imageIndex, VkSemaphore waitSemaphore) const;
+        /// waitSemaphore may be VK_NULL_HANDLE
+        VkResult QueuePresent(VkQueue queue, uint32_t imageIndex, VkSemaphore waitSemaphore) const;
 
     private:
         bool InitFormats();
@@ -85,25 +64,19 @@ namespace EvoVulkan::Types {
         bool CreateBuffers();
         void DestroyBuffers();
 
-        bool CreateImages();
-
     private:
         VkSwapchainKHR m_swapchain = VK_NULL_HANDLE;
-        Device* m_device = nullptr;
-        CmdPool* m_pool = nullptr;
-        Surface* m_surface = nullptr;
         VkInstance m_instance = VK_NULL_HANDLE;
+        Device* m_device = nullptr;
+        Surface* m_surface = nullptr;
 
+        /// VK_PRESENT_MODE_MAX_ENUM_KHR - has to be chosen at the next setup
         VkPresentModeKHR m_presentMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
 
         VkFormat m_colorFormat = VK_FORMAT_UNDEFINED;
-        VkColorSpaceKHR m_colorSpace = VkColorSpaceKHR::VK_COLOR_SPACE_MAX_ENUM_KHR;
+        VkColorSpaceKHR m_colorSpace = VK_COLOR_SPACE_MAX_ENUM_KHR;
 
-        //! note: images will be automatic destroyed after destroying swapchain
-        std::vector<VkImage> m_swapchainImages;
-        uint32_t m_countBuffers = 0;
-
-        SwapChainBuffer* m_buffers = nullptr;
+        SR_UTILS_NS::Vector<SwapChainBuffer> m_buffers;
 
         uint32_t m_surfaceWidth = 0;
         uint32_t m_surfaceHeight = 0;

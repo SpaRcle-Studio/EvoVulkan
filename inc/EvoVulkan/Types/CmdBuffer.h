@@ -5,7 +5,6 @@
 #ifndef EVOVULKAN_CMDBUFFER_H
 #define EVOVULKAN_CMDBUFFER_H
 
-#include <EvoVulkan/Tools/VulkanHelper.h>
 #include <EvoVulkan/Types/Base/VulkanObject.h>
 
 namespace EvoVulkan::Types {
@@ -14,40 +13,34 @@ namespace EvoVulkan::Types {
 
     class DLL_EVK_EXPORT CmdBuffer : public IVkObject {
     private:
-        CmdBuffer()  = default;
+        CmdBuffer() = default;
 
     public:
+        /// A begun buffer is submitted and the graphics queue is waited
         ~CmdBuffer() override;
 
         operator VkCommandBuffer() const { return m_buffer; }
 
     public:
-        static bool ExecuteSingleTime(const Device* device, const CmdPool* cmdPool, const std::function<bool(CmdBuffer*)>& fun);
-        static CmdBuffer* BeginSingleTime(const Device* device, const CmdPool* cmdPool);
-        static CmdBuffer* Create(const Device* device, const CmdPool* cmdPool, VkCommandBufferLevel level);
-        static CmdBuffer* Create(const Device* device, const CmdPool* cmdPool, VkCommandBufferAllocateInfo cmdBufAllocateInfo);
+        static CmdBuffer* BeginSingleTime(const Device* pDevice, const CmdPool* pCmdPool);
+        static CmdBuffer* Create(const Device* pDevice, const CmdPool* pCmdPool, VkCommandBufferLevel level);
 
     public:
-        bool Begin(const VkCommandBufferUsageFlagBits& usage);
+        bool Begin(VkCommandBufferUsageFlags usage);
+        /// With doExecute the buffer is submitted and the graphics queue is waited
         bool End(bool doExecute = true);
 
-        bool ReAlloc();
-
         EVK_NODISCARD bool IsBegin() const { return m_isBegin; }
-
-        EVK_NODISCARD bool IsComplete() const override;
         EVK_NODISCARD bool IsReady() const override;
-
         EVK_NODISCARD VkCommandBuffer* GetCmdRef() { return &m_buffer; }
 
     private:
-        bool                        m_singleTime    = false;
-        bool                        m_singleUsed    = false;
-        bool                        m_isBegin       = false;
-        VkCommandBuffer             m_buffer        = VK_NULL_HANDLE;
-        const Device*               m_device        = nullptr;
-        const CmdPool*              m_cmdPool       = nullptr;
-        VkCommandBufferAllocateInfo m_buffAllocInfo = {};
+        bool m_singleTime = false;
+        bool m_singleUsed = false;
+        bool m_isBegin = false;
+        VkCommandBuffer m_buffer = VK_NULL_HANDLE;
+        const Device* m_device = nullptr;
+        const CmdPool* m_cmdPool = nullptr;
 
     };
 }

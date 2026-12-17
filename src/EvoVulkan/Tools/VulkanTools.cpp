@@ -5,65 +5,134 @@
 #include <EvoVulkan/Tools/VulkanTools.h>
 
 namespace EvoVulkan::Tools {
-    VkShaderModule LoadShaderModule(const std::vector<uint32_t>& spirV, VkDevice device) {
+    namespace Details {
+        struct ImageLayoutTransition {
+            VkImageLayout oldLayout;
+            VkImageLayout newLayout;
+            VkAccessFlags srcAccess;
+            VkAccessFlags dstAccess;
+            VkPipelineStageFlags srcStage;
+            VkPipelineStageFlags dstStage;
+        };
+
+        static constexpr std::array ImageLayoutTransitions = {
+            ImageLayoutTransition {
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
+            },
+            ImageLayoutTransition {
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
+            },
+            ImageLayoutTransition {
+                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            },
+            ImageLayoutTransition {
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            },
+            ImageLayoutTransition {
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            },
+            ImageLayoutTransition {
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                0, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+            },
+            ImageLayoutTransition {
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            },
+            ImageLayoutTransition {
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+            },
+            ImageLayoutTransition {
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+                0, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            },
+            ImageLayoutTransition {
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            },
+            ImageLayoutTransition {
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+            }
+        };
+
+        struct TexelBlock {
+            uint32_t width = 1;
+            uint32_t height = 1;
+            uint32_t bytes = 4;
+        };
+
+        static TexelBlock GetTexelBlock(VkFormat format) {
+            if (!IsBlockCompressedFormat(format)) {
+                return { 1, 1, format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8u : 4u };
+            }
+
+            switch (format) {
+                case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+                case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+                case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+                case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+                case VK_FORMAT_BC4_UNORM_BLOCK:
+                case VK_FORMAT_BC4_SNORM_BLOCK:
+                case VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK:
+                case VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK:
+                case VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK:
+                case VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK:
+                case VK_FORMAT_EAC_R11_UNORM_BLOCK:
+                case VK_FORMAT_EAC_R11_SNORM_BLOCK:
+                    return { 4, 4, 8 };
+                case VK_FORMAT_ASTC_6x6_UNORM_BLOCK:
+                case VK_FORMAT_ASTC_6x6_SRGB_BLOCK:
+                    return { 6, 6, 16 };
+                case VK_FORMAT_ASTC_8x8_UNORM_BLOCK:
+                case VK_FORMAT_ASTC_8x8_SRGB_BLOCK:
+                    return { 8, 8, 16 };
+                default:
+                    return { 4, 4, 16 };
+            }
+        }
+    }
+
+    VkShaderModule LoadShaderModule(const SR_UTILS_NS::Vector<uint32_t>& spirV, VkDevice device) {
         if (spirV.empty()) {
             VK_ERROR("Tools::LoadShaderModule() : spirV is empty!");
             return VK_NULL_HANDLE;
         }
 
-        VkShaderModuleCreateInfo createInfo{};
+        VkShaderModuleCreateInfo createInfo = {};
         createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         createInfo.codeSize = spirV.size() * sizeof(uint32_t);
         createInfo.pCode = spirV.data();
 
-        VkShaderModule module;
-        if (vkCreateShaderModule(device, &createInfo, nullptr, &module) != VK_SUCCESS) {
+        VkShaderModule shaderModule = VK_NULL_HANDLE;
+        if (vkCreateShaderModule(device, &createInfo, nullptr, &shaderModule) != VK_SUCCESS) {
             VK_ERROR("Tools::LoadShaderModule() : failed to create vulkan shader module from spirV!");
             return VK_NULL_HANDLE;
         }
-        return module;
+
+        return shaderModule;
     }
 
-    VkShaderModule LoadShaderModule(const char *fileName, VkDevice device) {
-        std::ifstream is(fileName, std::ios::binary | std::ios::in | std::ios::ate);
-
-        if (is.is_open()) {
-            size_t size = is.tellg();
-            is.seekg(0, std::ios::beg);
-            char* shaderCode = new char[size];
-            is.read(shaderCode, size);
-            is.close();
-
-            if (size <= 0) {
-                VK_ERROR("Tools::LoadShaderModule() : failed to read shader! \nPath: " + std::string(fileName));
-                return VK_NULL_HANDLE;
-            }
-
-            VkShaderModule shaderModule;
-            VkShaderModuleCreateInfo moduleCreateInfo{};
-            moduleCreateInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-            moduleCreateInfo.codeSize = size;
-            moduleCreateInfo.pCode = (uint32_t*)shaderCode;
-
-            auto result = vkCreateShaderModule(device, &moduleCreateInfo, NULL, &shaderModule);
-            if (result != VK_SUCCESS) {
-                VK_ERROR("Tools::LoadShaderModule() : failed to create vulkan shader module! \nPath: " + std::string(fileName));
-                return VK_NULL_HANDLE;
-            }
-
-            delete[] shaderCode;
-
-            return shaderModule;
-        }
-        else {
-            VK_ERROR("Tools::LoadShaderModule() : could not open shader file! \n\tPath: " + std::string(fileName));
-
-            return VK_NULL_HANDLE;
-        }
-    }
-
-    VkPipelineLayout CreatePipelineLayout(const VkDevice& device, uint32_t setLayoutCount, VkDescriptorSetLayout descriptorSetLayout, const std::vector<VkPushConstantRange>& pushConstants) {
+    VkPipelineLayout CreatePipelineLayout(const VkDevice& device, uint32_t setLayoutCount, VkDescriptorSetLayout descriptorSetLayout, const SR_UTILS_NS::Vector<VkPushConstantRange>& pushConstants) {
         EVK_TRACY_ZONE;
+
         for (auto&& pushConstant : pushConstants) {
             if (pushConstant.stageFlags == 0) {
                 VK_ERROR("Tools::CreatePipelineLayout() : push constant does not contains any stages!");
@@ -71,73 +140,137 @@ namespace EvoVulkan::Tools {
             }
         }
 
-        VkPipelineLayoutCreateInfo pPipelineLayoutCreateInfo = Initializers::PipelineLayoutCreateInfo(&descriptorSetLayout, setLayoutCount, pushConstants);
+        const VkPipelineLayoutCreateInfo pipelineLayoutCreateInfo = Initializers::PipelineLayoutCreateInfo(&descriptorSetLayout, setLayoutCount, pushConstants);
 
         VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-        auto result = vkCreatePipelineLayout(device, &pPipelineLayoutCreateInfo, nullptr, &pipelineLayout);
-
-        if (result != VK_SUCCESS) {
+        if (vkCreatePipelineLayout(device, &pipelineLayoutCreateInfo, nullptr, &pipelineLayout) != VK_SUCCESS) {
             VK_ERROR("Tools::CreatePipelineLayout() : failed to create pipeline layout!");
             return VK_NULL_HANDLE;
         }
-        else
-            return pipelineLayout;
+
+        return pipelineLayout;
     }
 
-    VkDescriptorSetLayout CreateDescriptorSetLayout(const VkDevice& device, const std::vector<VkDescriptorSetLayoutBinding>& setLayoutBindings) {
-        VkDescriptorSetLayoutCreateInfo descriptorLayout = Initializers::DescriptorSetLayoutCreateInfo(setLayoutBindings);
+    VkDescriptorSetLayout CreateDescriptorLayout(const VkDevice& device, const SR_UTILS_NS::Vector<VkDescriptorSetLayoutBinding>& setLayoutBindings) {
+        EVK_TRACY_ZONE;
+
+        const auto descriptorSetLayoutCreateInfo = Initializers::DescriptorSetLayoutCreateInfo(
+            setLayoutBindings.data(),
+            static_cast<uint32_t>(setLayoutBindings.size())
+        );
 
         VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
-
-        auto result = vkCreateDescriptorSetLayout(device, &descriptorLayout, nullptr, &descriptorSetLayout);
-        if (result != VK_SUCCESS) {
-            VK_ERROR("Tools::CreateDescriptorSetLayout() : failed to create descriptor set layout!");
+        if (vkCreateDescriptorSetLayout(device, &descriptorSetLayoutCreateInfo, nullptr, &descriptorSetLayout) != VK_SUCCESS) {
+            VK_ERROR("Tools::CreateDescriptorLayout() : failed to create descriptor set layout!");
             return VK_NULL_HANDLE;
         }
-        else
-            return descriptorSetLayout;
+
+        return descriptorSetLayout;
     }
 
-    VkPipeline CreateStandardGeometryPipeLine(
-            const Types::Device* device,
-            const VkRenderPass& renderPass,
-            const VkPipelineLayout& pipelineLayout,
-            const std::vector<VkDynamicState>& dynamicStateEnables,
-            std::vector<VkPipelineShaderStageCreateInfo>& shaderStages,
-            VkVertexInputBindingDescription vertexInputBinding,
-            std::vector<VkVertexInputAttributeDescription> vertexInputAttributes,
-            VkPipelineCache pipelineCache)
-    {
-       //VkPipelineInputAssemblyStateCreateInfo inputAssemblyState =
-       //        Initializers::PipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 0, VK_FALSE);
-       //VkPipelineRasterizationStateCreateInfo rasterizationState =
-       //        Initializers::PipelineRasterizationStateCreateInfo(VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
-       //VkPipelineColorBlendAttachmentState    blendAttachmentState =
-       //        Initializers::PipelineColorBlendAttachmentState(0xf, VK_FALSE);
-       //VkPipelineColorBlendStateCreateInfo    colorBlendState =
-       //        Initializers::PipelineColorBlendStateCreateInfo(1, &blendAttachmentState);
-       //VkPipelineDepthStencilStateCreateInfo  depthStencilState =
-       //        Initializers::PipelineDepthStencilStateCreateInfo(VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL);
-       //VkPipelineViewportStateCreateInfo      viewportState =
-       //        Initializers::PipelineViewportStateCreateInfo(1, 1, 0);
-       //VkPipelineMultisampleStateCreateInfo   multisampleState =
-       //        Initializers::PipelineMultisampleStateCreateInfo(device->GetMSAASamples(), 0);
-       //VkPipelineDynamicStateCreateInfo       dynamicState =
-       //        Initializers::PipelineDynamicStateCreateInfo(dynamicStateEnables);
+    uint8_t GetPixelTypeSize(VkFormat format) {
+        if (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
+            return sizeof(float_t);
+        }
+        if (format >= VK_FORMAT_R8_UNORM && format <= VK_FORMAT_B8G8R8A8_SRGB) {
+            return sizeof(int8_t);
+        }
+        if (format >= VK_FORMAT_R16_UNORM && format <= VK_FORMAT_R16G16B16A16_SFLOAT) {
+            return sizeof(int16_t);
+        }
+        if (format >= VK_FORMAT_R32_UINT && format <= VK_FORMAT_R32G32B32A32_SFLOAT) {
+            return sizeof(int32_t);
+        }
+        if (format >= VK_FORMAT_R64_UINT && format <= VK_FORMAT_R64G64B64A64_SFLOAT) {
+            return sizeof(int64_t);
+        }
 
-       //VkGraphicsPipelineCreateInfo pipelineCI = Initializers::PipelineCreateInfo(pipelineLayout, renderPass, 0);
-
-        return VK_NULL_HANDLE;
+        VK_HALT("Tools::GetPixelTypeSize() : unknown format!");
+        return 0;
     }
 
-    void DestroyPipelineCache(const VkDevice& device, VkPipelineCache* cache) {
-        if (!cache || *cache == VK_NULL_HANDLE) {
-            VK_ERROR("Tools::DestroyPipelineCache() : cache is nullptr!");
+    uint8_t GetPixelChannelsCount(VkFormat format) {
+        if (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
+            return 3;
+        }
+        if (format >= VK_FORMAT_R8_UNORM && format <= VK_FORMAT_R8_SRGB) {
+            return 1;
+        }
+        if (format >= VK_FORMAT_R8G8_UNORM && format <= VK_FORMAT_R8G8_SRGB) {
+            return 2;
+        }
+        if (format >= VK_FORMAT_R8G8B8_UNORM && format <= VK_FORMAT_B8G8R8_SRGB) {
+            return 3;
+        }
+        if (format >= VK_FORMAT_R8G8B8A8_UNORM && format <= VK_FORMAT_B8G8R8A8_SRGB) {
+            return 4;
+        }
+
+        /// sixteen, thirty-two and sixty-four bit formats go in the order R, RG, RGB, RGBA
+        if (format >= VK_FORMAT_R16_UNORM && format <= VK_FORMAT_R16G16B16A16_SFLOAT) {
+            return static_cast<uint8_t>((format - VK_FORMAT_R16_UNORM) / (VK_FORMAT_R16G16_UNORM - VK_FORMAT_R16_UNORM) + 1);
+        }
+        if (format >= VK_FORMAT_R32_UINT && format <= VK_FORMAT_R32G32B32A32_SFLOAT) {
+            return static_cast<uint8_t>((format - VK_FORMAT_R32_UINT) / (VK_FORMAT_R32G32_UINT - VK_FORMAT_R32_UINT) + 1);
+        }
+        if (format >= VK_FORMAT_R64_UINT && format <= VK_FORMAT_R64G64B64A64_SFLOAT) {
+            return static_cast<uint8_t>((format - VK_FORMAT_R64_UINT) / (VK_FORMAT_R64G64_UINT - VK_FORMAT_R64_UINT) + 1);
+        }
+
+        VK_HALT("Tools::GetPixelChannelsCount() : unknown format!");
+        return 0;
+    }
+
+    bool IsBlockCompressedFormat(VkFormat format) {
+        return (format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && format <= VK_FORMAT_BC7_SRGB_BLOCK) ||
+               (format >= VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK && format <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK);
+    }
+
+    VkImageAspectFlags GetDepthFormatAspect(VkFormat format) {
+        switch (format) {
+            case VK_FORMAT_D16_UNORM_S8_UINT:
+            case VK_FORMAT_D24_UNORM_S8_UINT:
+            case VK_FORMAT_D32_SFLOAT_S8_UINT:
+                return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+            case VK_FORMAT_S8_UINT:
+                return VK_IMAGE_ASPECT_STENCIL_BIT;
+            default:
+                return VK_IMAGE_ASPECT_DEPTH_BIT;
+        }
+    }
+
+    uint32_t GetMaxMipLevels(uint32_t size) {
+        uint32_t levels = 1;
+        while (size > 1) {
+            size >>= 1;
+            ++levels;
+        }
+        return levels;
+    }
+
+    VkCommandBuffer AllocateCommandBuffer(const VkDevice& device, VkCommandBufferAllocateInfo allocInfo) {
+        if (allocInfo.commandBufferCount != 1) {
+            VK_ERROR("Tools::AllocateCommandBuffer() : command buffer count is not 1!");
+            return VK_NULL_HANDLE;
+        }
+
+        VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+        if (vkAllocateCommandBuffers(device, &allocInfo, &commandBuffer) != VK_SUCCESS) {
+            VK_ERROR("Tools::AllocateCommandBuffer() : failed to allocate vulkan command buffer!");
+            return VK_NULL_HANDLE;
+        }
+
+        return commandBuffer;
+    }
+
+    void FreeCommandBuffer(const VkDevice& device, const VkCommandPool& cmdPool, VkCommandBuffer* pCommandBuffer) {
+        if (!pCommandBuffer || !*pCommandBuffer) {
+            VK_ERROR("Tools::FreeCommandBuffer() : command buffer is nullptr!");
             return;
         }
 
-        vkDestroyPipelineCache(device, *cache, nullptr);
-        *cache = VK_NULL_HANDLE;
+        vkFreeCommandBuffers(device, cmdPool, 1, pCommandBuffer);
+        *pCommandBuffer = VK_NULL_HANDLE;
     }
 
     VkPipelineCache CreatePipelineCache(const VkDevice& device) {
@@ -145,127 +278,315 @@ namespace EvoVulkan::Tools {
         pipelineCacheCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
 
         VkPipelineCache pipelineCache = VK_NULL_HANDLE;
-        auto result = vkCreatePipelineCache(device, &pipelineCacheCreateInfo, nullptr, &pipelineCache);
-
+        const VkResult result = vkCreatePipelineCache(device, &pipelineCacheCreateInfo, nullptr, &pipelineCache);
         if (result != VK_SUCCESS) {
-            VK_ERROR("Tools::CreatePipelineCache() : failed to create pipeline cache! Reason:" +
-                     Convert::result_to_description(result));
+            VK_ERROR("Tools::CreatePipelineCache() : failed to create pipeline cache! Reason: {}", Convert::result_to_description(result));
             return VK_NULL_HANDLE;
         }
 
         return pipelineCache;
     }
 
-    VkSemaphore CreateVulkanSemaphore(const VkDevice& device) {
-        VkSemaphore semaphore = VK_NULL_HANDLE;
-        VkSemaphoreCreateInfo semaphoreCreateInfo = Initializers::SemaphoreCreateInfo();
-        auto result = vkCreateSemaphore(device, &semaphoreCreateInfo, nullptr, &semaphore);
-        if (result != VK_SUCCESS) {
-            VK_ERROR("Tools::CreateVulkanSemaphore() : failed to create vulkan semaphore!");
-            return VK_NULL_HANDLE;
-        }
-        return semaphore;
-    }
-
-    VkFence CreateVulkanFence(const VkDevice& device, VkFenceCreateFlags flags) {
-        VkFence fence = VK_NULL_HANDLE;
-        VkFenceCreateInfo fenceCreateInfo = Initializers::FenceCreateInfo(flags);
-        auto result = vkCreateFence(device, &fenceCreateInfo, nullptr, &fence);
-        if (result != VK_SUCCESS) {
-            VK_ERROR("Tools::CreateVulkanFence() : failed to create vulkan fence!");
-            return VK_NULL_HANDLE;
-        }
-        return fence;
-    }
-
-    void DestroyVulkanFence(const VkDevice& device, VkFence* fence) {
-        if (fence && *fence != VK_NULL_HANDLE) {
-            vkDestroyFence(device, *fence, nullptr);
-            *fence = VK_NULL_HANDLE;
-        }
-    }
-
-    void DestroyVulkanSemaphore(const VkDevice& device, VkSemaphore* semaphore) {
-        if (semaphore && *semaphore != VK_NULL_HANDLE) {
-            vkDestroySemaphore(device, *semaphore, nullptr);
-            *semaphore = VK_NULL_HANDLE;
-        }
-    }
-
-    void DestroySynchronization(const VkDevice& device, Types::Synchronization* sync) {
-        VK_LOG("Tools::DestroySynchronization() : destroy vulkan synchronizations...");
-
-        if (!sync->IsReady()) {
-            VK_ERROR("Tools::DestroySynchronization() : synchronizations isn't ready!");
+    void DestroyPipelineCache(const VkDevice& device, VkPipelineCache* pCache) {
+        if (!pCache || *pCache == VK_NULL_HANDLE) {
+            VK_ERROR("Tools::DestroyPipelineCache() : cache is nullptr!");
             return;
         }
 
-        vkDestroySemaphore(device, sync->m_presentComplete, nullptr);
-        vkDestroySemaphore(device, sync->m_renderComplete, nullptr);
-
-        sync->m_presentComplete = VK_NULL_HANDLE;
-        sync->m_renderComplete  = VK_NULL_HANDLE;
+        vkDestroyPipelineCache(device, *pCache, nullptr);
+        *pCache = VK_NULL_HANDLE;
     }
 
-    Types::Synchronization CreateSynchronization(const VkDevice& device) {
-        VK_GRAPH("Tools::CreateSynchronization() : create vulkan synchronizations...");
+    VkSemaphore CreateVulkanSemaphore(const VkDevice& device) {
+        const VkSemaphoreCreateInfo semaphoreCreateInfo = Initializers::SemaphoreCreateInfo();
 
-        Types::Synchronization sync = {};
-
-        // Create synchronization objects
-        VkSemaphoreCreateInfo semaphoreCreateInfo = Initializers::SemaphoreCreateInfo();
-        // Create a semaphore used to synchronize image presentation
-        // Ensures that the image is displayed before we start submitting new commands to the queue
-        auto result = vkCreateSemaphore(device, &semaphoreCreateInfo, nullptr, &sync.m_presentComplete);
-        if (result != VK_SUCCESS) {
-            VK_ERROR("Tools::CreateSynchronization() : failed to create present semaphore!");
-            return {};
-        }
-        // Create a semaphore used to synchronize command submission
-        // Ensures that the image is not presented until all commands have been submitted and executed
-        result = vkCreateSemaphore(device, &semaphoreCreateInfo, nullptr, &sync.m_renderComplete);
-        if (result != VK_SUCCESS) {
-            VK_ERROR("Tools::CreateSynchronization() : failed to create render semaphore!");
-            return {};
-        }
-
-        return sync;
-    }
-
-    VkAttachmentDescription2 CreateColorAttachmentDescription(
-            VkFormat format,
-            VkSampleCountFlagBits samples,
-            VkImageLayout init,
-            VkImageLayout final)
-    {
-        VkAttachmentDescription2 attachmentDescription = {};
-        attachmentDescription.sType          = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2;
-        attachmentDescription.pNext          = nullptr;
-        attachmentDescription.flags          = 0;
-        attachmentDescription.format         = format;
-        attachmentDescription.samples        = samples;
-        attachmentDescription.loadOp         = VK_ATTACHMENT_LOAD_OP_LOAD, //! clear or load?
-        attachmentDescription.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
-        attachmentDescription.stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        attachmentDescription.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachmentDescription.initialLayout  = init;
-        attachmentDescription.finalLayout    = final;
-        return attachmentDescription;
-    }
-
-    VkDescriptorSetLayout CreateDescriptorLayout(VkDevice const &device, const std::vector<VkDescriptorSetLayoutBinding> &setLayoutBindings) {
-        EVK_TRACY_ZONE;
-        auto descriptorSetLayoutCreateInfo = Initializers::DescriptorSetLayoutCreateInfo(
-                setLayoutBindings.data(),
-                static_cast<uint32_t>(setLayoutBindings.size()));
-
-        VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
-        auto result = vkCreateDescriptorSetLayout(device, &descriptorSetLayoutCreateInfo, nullptr, &descriptorSetLayout);
-        if (result != VK_SUCCESS) {
-            VK_ERROR("Tools::CreateDescriptorLayout() : failed to create descriptor set layout!");
+        VkSemaphore semaphore = VK_NULL_HANDLE;
+        if (vkCreateSemaphore(device, &semaphoreCreateInfo, nullptr, &semaphore) != VK_SUCCESS) {
+            VK_ERROR("Tools::CreateVulkanSemaphore() : failed to create vulkan semaphore!");
             return VK_NULL_HANDLE;
         }
-        else
-            return descriptorSetLayout;
+
+        return semaphore;
+    }
+
+    void DestroyVulkanSemaphore(const VkDevice& device, VkSemaphore* pSemaphore) {
+        if (pSemaphore && *pSemaphore != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device, *pSemaphore, nullptr);
+            *pSemaphore = VK_NULL_HANDLE;
+        }
+    }
+
+    VkFence CreateVulkanFence(const VkDevice& device, VkFenceCreateFlags flags) {
+        const VkFenceCreateInfo fenceCreateInfo = Initializers::FenceCreateInfo(flags);
+
+        VkFence fence = VK_NULL_HANDLE;
+        if (vkCreateFence(device, &fenceCreateInfo, nullptr, &fence) != VK_SUCCESS) {
+            VK_ERROR("Tools::CreateVulkanFence() : failed to create vulkan fence!");
+            return VK_NULL_HANDLE;
+        }
+
+        return fence;
+    }
+
+    void DestroyVulkanFence(const VkDevice& device, VkFence* pFence) {
+        if (pFence && *pFence != VK_NULL_HANDLE) {
+            vkDestroyFence(device, *pFence, nullptr);
+            *pFence = VK_NULL_HANDLE;
+        }
+    }
+
+    VkDebugUtilsMessengerEXT SetupDebugMessenger(const VkInstance& instance) {
+        EVK_TRACY_ZONE;
+        VK_GRAPH("Tools::SetupDebugMessenger() : setting up vulkan debug messenger...");
+
+        const auto pCreateFunction = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT"));
+        if (!pCreateFunction) {
+            VK_ERROR("Tools::SetupDebugMessenger() : debug utils extension is not present!");
+            return VK_NULL_HANDLE;
+        }
+
+        VkDebugUtilsMessengerCreateInfoEXT createInfo = {};
+        Tools::PopulateDebugMessengerCreateInfo(createInfo);
+
+        VkDebugUtilsMessengerEXT debugMessenger = VK_NULL_HANDLE;
+        const VkResult result = pCreateFunction(instance, &createInfo, nullptr, &debugMessenger);
+        if (result != VK_SUCCESS) {
+            VK_ERROR("Tools::SetupDebugMessenger() : failed to set up debug messenger! Reason: {}", Convert::result_to_description(result));
+            return VK_NULL_HANDLE;
+        }
+
+        return debugMessenger;
+    }
+
+    VkDevice CreateLogicalDevice(
+        VkPhysicalDevice physicalDevice,
+        const Types::FamilyQueues* pQueues,
+        const SR_UTILS_NS::Vector<const char*>& extensions,
+        const SR_UTILS_NS::Vector<const char*>& validationLayers,
+        bool dynamicRendering,
+        bool shaderViewportIndexLayerSupported,
+        bool deviceFaultSupported
+    ) {
+        VK_GRAPH("Tools::CreateLogicalDevice() : creating vulkan logical device...");
+
+        const float_t priority = 0.0f;
+
+        SR_UTILS_NS::Vector<VkDeviceQueueCreateInfo> queueCreateInfos;
+
+        for (const int32_t familyIndex : { pQueues->GetGraphicsIndex(), pQueues->GetComputeIndex(), pQueues->GetTransferIndex(), pQueues->GetPresentIndex() }) {
+            if (familyIndex < 0) {
+                continue;
+            }
+
+            bool isAdded = false;
+            for (auto&& queueCreateInfo : queueCreateInfos) {
+                isAdded |= queueCreateInfo.queueFamilyIndex == static_cast<uint32_t>(familyIndex);
+            }
+            if (isAdded) {
+                continue;
+            }
+
+            VkDeviceQueueCreateInfo queueCreateInfo = {};
+            queueCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+            queueCreateInfo.queueFamilyIndex = static_cast<uint32_t>(familyIndex);
+            queueCreateInfo.queueCount = 1;
+            queueCreateInfo.pQueuePriorities = &priority;
+            queueCreateInfos.push_back(queueCreateInfo);
+
+            VK_LOG("Tools::CreateLogicalDevice() : queue family index = {}", familyIndex);
+        }
+
+        VkPhysicalDeviceFaultFeaturesEXT deviceFaultFeatures = {};
+        deviceFaultFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
+        deviceFaultFeatures.deviceFault = VK_TRUE;
+
+        VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicRenderingFeatures = {};
+        dynamicRenderingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
+        dynamicRenderingFeatures.pNext = deviceFaultSupported ? &deviceFaultFeatures : nullptr;
+        dynamicRenderingFeatures.dynamicRendering = dynamicRendering ? VK_TRUE : VK_FALSE;
+
+        VkPhysicalDeviceVulkan12Features vulkan12Features = {};
+        vulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+        vulkan12Features.pNext = &dynamicRenderingFeatures;
+        vulkan12Features.shaderOutputViewportIndex = shaderViewportIndexLayerSupported ? VK_TRUE : VK_FALSE;
+        vulkan12Features.shaderOutputLayer = shaderViewportIndexLayerSupported ? VK_TRUE : VK_FALSE;
+
+        VkPhysicalDeviceFeatures2 features2 = {};
+        features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        features2.pNext = &vulkan12Features;
+        vkGetPhysicalDeviceFeatures(physicalDevice, &features2.features);
+
+        SR_UTILS_NS::String extensionsLog;
+        for (auto&& pExtension : extensions) {
+            extensionsLog += "\n\t";
+            extensionsLog += pExtension;
+        }
+        VK_GRAPH("Tools::CreateLogicalDevice() : required device extensions: {}", extensionsLog);
+
+        VkDeviceCreateInfo createInfo = {};
+        createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+        createInfo.pNext = &features2;
+        createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
+        createInfo.pQueueCreateInfos = queueCreateInfos.data();
+        createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+        createInfo.ppEnabledExtensionNames = extensions.data();
+
+        /// device layers are forbidden since header 363: VUID-VkDeviceCreateInfo-enabledLayerCount-12384
+        if (VK_HEADER_VERSION < 363) {
+            createInfo.enabledLayerCount = static_cast<uint32_t>(validationLayers.size());
+            createInfo.ppEnabledLayerNames = validationLayers.data();
+        }
+
+        VkDevice device = VK_NULL_HANDLE;
+        const VkResult result = vkCreateDevice(physicalDevice, &createInfo, nullptr, &device);
+        if (result != VK_SUCCESS) {
+            VK_ERROR("Tools::CreateLogicalDevice() : failed to create logical device!\n\tReason: {}\n\tDescription: {}",
+                Convert::result_to_string(result), Convert::result_to_description(result));
+            return VK_NULL_HANDLE;
+        }
+
+        return device;
+    }
+
+    bool CopyBufferToImage(Types::CmdBuffer* pCommandBuffer, VkBuffer buffer, VkImage image, uint32_t width, uint32_t height, uint32_t mips, VkFormat format, bool preparedMipChain) {
+        EVK_TRACY_ZONE;
+
+        if (!pCommandBuffer->IsBegin() && !pCommandBuffer->Begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)) {
+            VK_ERROR("Tools::CopyBufferToImage() : failed to begin command buffer!");
+            return false;
+        }
+
+        VkBufferImageCopy region = {};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+
+        if (!preparedMipChain && !Tools::IsBlockCompressedFormat(format)) {
+            region.imageExtent = { width, height, 1 };
+            vkCmdCopyBufferToImage(*pCommandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            return true;
+        }
+
+        const Details::TexelBlock block = Details::GetTexelBlock(format);
+
+        for (uint32_t mip = 0; mip < mips; ++mip) {
+            const uint32_t mipWidth = EVK_MAX(1u, (width >> mip));
+            const uint32_t mipHeight = EVK_MAX(1u, (height >> mip));
+
+            region.imageSubresource.mipLevel = mip;
+            region.imageExtent = { mipWidth, mipHeight, 1 };
+            vkCmdCopyBufferToImage(*pCommandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+            const uint64_t blockColumns = (mipWidth + block.width - 1) / block.width;
+            const uint64_t blockRows = (mipHeight + block.height - 1) / block.height;
+            region.bufferOffset += blockColumns * blockRows * block.bytes;
+        }
+
+        return TransitionImageLayoutEx(*pCommandBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mips, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+    }
+
+    VkSampler CreateSampler(const Types::Device* pDevice, uint32_t mipLevels, VkFilter minFilter, VkFilter magFilter, VkSamplerAddressMode addressMode, VkCompareOp compareOp) {
+        if (minFilter < VK_FILTER_NEAREST || minFilter >= VK_FILTER_MAX_ENUM) {
+            VK_HALT("Tools::CreateSampler() : invalid min filter!");
+            return VK_NULL_HANDLE;
+        }
+
+        if (magFilter < VK_FILTER_NEAREST || magFilter >= VK_FILTER_MAX_ENUM) {
+            VK_HALT("Tools::CreateSampler() : invalid mag filter!");
+            return VK_NULL_HANDLE;
+        }
+
+        const bool isAnisotropyEnabled = pDevice->SamplerAnisotropyEnabled();
+
+        VkSamplerCreateInfo samplerCreateInfo = Tools::Initializers::SamplerCreateInfo();
+        samplerCreateInfo.magFilter = magFilter;
+        samplerCreateInfo.minFilter = minFilter;
+        samplerCreateInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        samplerCreateInfo.addressModeU = addressMode;
+        samplerCreateInfo.addressModeV = addressMode;
+        samplerCreateInfo.addressModeW = addressMode;
+        samplerCreateInfo.mipLodBias = 0.0f;
+        samplerCreateInfo.compareOp = compareOp;
+        samplerCreateInfo.minLod = 0.0f;
+        samplerCreateInfo.maxLod = static_cast<float_t>(mipLevels);
+        samplerCreateInfo.maxAnisotropy = isAnisotropyEnabled ? pDevice->GetMaxSamplerAnisotropy() : 1.0f;
+        samplerCreateInfo.anisotropyEnable = isAnisotropyEnabled ? VK_TRUE : VK_FALSE;
+        samplerCreateInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+
+        VkSampler sampler = VK_NULL_HANDLE;
+        if (vkCreateSampler(*pDevice, &samplerCreateInfo, nullptr, &sampler) != VK_SUCCESS) {
+            VK_ERROR("Tools::CreateSampler() : failed to create vulkan sampler!");
+            return VK_NULL_HANDLE;
+        }
+
+        return sampler;
+    }
+
+    VkImageLayout FindDepthFormatLayout(VkImageAspectFlags aspectMask, bool readOnly) {
+        if (!(aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
+            VK_HALT("Tools::FindDepthFormatLayout() : unknown aspect mask!");
+            return VK_IMAGE_LAYOUT_UNDEFINED;
+        }
+
+        return readOnly ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    }
+
+    bool TransitionImageLayoutEx(
+        VkCommandBuffer commandBuffer,
+        VkImage image,
+        VkImageLayout oldLayout,
+        VkImageLayout newLayout,
+        uint32_t mipLevels,
+        VkImageAspectFlags aspectMask,
+        uint32_t layerCount
+    ) {
+        EVK_TRACY_ZONE;
+
+        if (oldLayout == newLayout) {
+            return true;
+        }
+
+        /// a direct transition from undefined to a read only layout is reported by the validation:
+        /// BestPractices-ImageMemoryBarrier-TransitionUndefinedToReadOnly
+        if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            VkImageLayout intermediateLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            if (newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                intermediateLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            }
+            else if (newLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
+                intermediateLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            }
+
+            if (intermediateLayout != VK_IMAGE_LAYOUT_UNDEFINED) {
+                return TransitionImageLayoutEx(commandBuffer, image, oldLayout, intermediateLayout, mipLevels, aspectMask, layerCount) &&
+                       TransitionImageLayoutEx(commandBuffer, image, intermediateLayout, newLayout, mipLevels, aspectMask, layerCount);
+            }
+        }
+
+        for (auto&& transition : Details::ImageLayoutTransitions) {
+            if (transition.oldLayout != oldLayout || transition.newLayout != newLayout) {
+                continue;
+            }
+
+            VkImageMemoryBarrier barrier = {};
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barrier.srcAccessMask = transition.srcAccess;
+            barrier.dstAccessMask = transition.dstAccess;
+            barrier.oldLayout = oldLayout;
+            barrier.newLayout = newLayout;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = image;
+            barrier.subresourceRange.aspectMask = aspectMask;
+            barrier.subresourceRange.levelCount = mipLevels;
+            barrier.subresourceRange.layerCount = layerCount;
+
+            vkCmdPipelineBarrier(commandBuffer, transition.srcStage, transition.dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+            return true;
+        }
+
+        VK_ERROR("Tools::TransitionImageLayoutEx() : unsupported layout transition! Old layout: {}, new layout: {}",
+            static_cast<int32_t>(oldLayout), static_cast<int32_t>(newLayout));
+
+        return false;
     }
 }

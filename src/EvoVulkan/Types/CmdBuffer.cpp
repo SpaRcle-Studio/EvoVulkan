@@ -4,97 +4,43 @@
 
 #include <EvoVulkan/Types/CmdBuffer.h>
 
-#include <EvoVulkan/Tools/VulkanDebug.h>
-#include <EvoVulkan/Tools/FileSystem.h>
+#include <EvoVulkan/Tools/VulkanTools.h>
 #include <EvoVulkan/Types/Device.h>
 #include <EvoVulkan/Types/CmdPool.h>
-#include <EvoVulkan/Profile.h>
 
 namespace EvoVulkan::Types {
-    EvoVulkan::Types::CmdBuffer::~CmdBuffer() {
+    CmdBuffer::~CmdBuffer() {
         EVK_TRACY_ZONE;
+
         End();
 
         if (m_buffer) {
             vkFreeCommandBuffers(*m_device, *m_cmdPool, 1, &m_buffer);
             m_buffer = VK_NULL_HANDLE;
-
-            m_device = nullptr;
-            m_cmdPool = nullptr;
-
-            m_isBegin = false;
         }
     }
 
-    CmdBuffer* CmdBuffer::Create(
-        const Device* device,
-        const CmdPool* cmdPool,
-        VkCommandBufferLevel level)
-    {
+    CmdBuffer* CmdBuffer::Create(const Device* pDevice, const CmdPool* pCmdPool, VkCommandBufferLevel level) {
         EVK_TRACY_ZONE;
-        VkCommandBufferAllocateInfo cmdBufAllocateInfo = Tools::Initializers::CommandBufferAllocateInfo(*cmdPool, level, 1);
-        return Create(device, cmdPool, cmdBufAllocateInfo);
-    }
 
-    CmdBuffer* CmdBuffer::Create(
-            const Device *device,
-            const CmdPool *cmdPool,
-            VkCommandBufferAllocateInfo cmdBufAllocateInfo)
-    {
-        EVK_TRACY_ZONE;
-        auto buffer = new CmdBuffer();
-
-        {
-            buffer->m_device        = device;
-            buffer->m_cmdPool       = cmdPool;
-            buffer->m_buffAllocInfo = cmdBufAllocateInfo;
-            buffer->m_buffer        = VK_NULL_HANDLE;
-        }
-
-        if (!buffer->ReAlloc()) {
-            VK_ERROR("CmdBuffer::Create() : failed to re alloc vulkan command buffer!");
+        const VkCommandBuffer commandBuffer = Tools::AllocateCommandBuffer(*pDevice, Tools::Initializers::CommandBufferAllocateInfo(*pCmdPool, level, 1));
+        if (commandBuffer == VK_NULL_HANDLE) {
+            VK_ERROR("CmdBuffer::Create() : failed to allocate vulkan command buffer!");
             return nullptr;
         }
 
-        return buffer;
+        auto&& pBuffer = new CmdBuffer();
+        pBuffer->m_device = pDevice;
+        pBuffer->m_cmdPool = pCmdPool;
+        pBuffer->m_buffer = commandBuffer;
+
+        return pBuffer;
     }
 
-    bool EvoVulkan::Types::CmdBuffer::ReAlloc() {
-        EVK_TRACY_ZONE;
-        if (!IsComplete()) {
-            VK_ERROR("CmdBuffer::ReAlloc() : command buffer isn't complete!");
-            return false;
-        }
-
-        if (m_buffer != VK_NULL_HANDLE) {
-            vkFreeCommandBuffers(*m_device, *m_cmdPool, 1, &m_buffer);
-            m_buffer = VK_NULL_HANDLE;
-        }
-
-        VkResult vkRes = vkAllocateCommandBuffers(*m_device, &m_buffAllocInfo, &m_buffer);
-        if (vkRes != VK_SUCCESS) {
-            VK_ERROR("CmdBuffer::ReAlloc() : failed to allocate vulkan command buffer!");
-            return false;
-        }
-
-        return true;
-    }
-
-    bool CmdBuffer::IsComplete() const{
-        return m_device &&
-               m_device->IsReady() &&
-               m_cmdPool != VK_NULL_HANDLE &&
-               m_buffAllocInfo.commandPool == *m_cmdPool;
-    }
-
-    bool CmdBuffer::IsReady() const {
-        return m_buffer != VK_NULL_HANDLE && IsComplete();
-    }
-
-    CmdBuffer* CmdBuffer::BeginSingleTime(const Device *device, const CmdPool *cmdPool) {
+    CmdBuffer* CmdBuffer::BeginSingleTime(const Device* pDevice, const CmdPool* pCmdPool) {
         EVK_TRACY_ZONE;
 
-        auto&& pBuffer = Create(device, cmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+        auto&& pBuffer = Create(pDevice, pCmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY);
         if (!pBuffer) {
             VK_ERROR("CmdBuffer::BeginSingleTime() : failed to create command buffer!");
             return nullptr;
@@ -111,43 +57,11 @@ namespace EvoVulkan::Types {
         return pBuffer;
     }
 
-    bool CmdBuffer::End(bool doExecute) {
-        EVK_TRACY_ZONE;
-
-        if (!m_isBegin) {
-            return false;
-        }
-        m_isBegin = false;
-
-        vkEndCommandBuffer(m_buffer);
-
-        VkSubmitInfo submitInfo = {};
-        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        submitInfo.commandBufferCount = 1;
-        submitInfo.pCommandBuffers = &m_buffer;
-
-        if (doExecute) {
-            {
-                EVK_TRACY_ZONE_N("vkQueueSubmit");
-                auto result = vkQueueSubmit(m_device->GetQueues()->GetGraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE);
-                if (result == VK_ERROR_DEVICE_LOST) {
-                    VK_ERROR("CmdBuffer::End() : device lost during queue submit!");
-                    m_device->OnDeviceLost();
-                    return false;
-                }
-                else if (result != VK_SUCCESS) {
-                    VK_HALT("CmdBuffer::End() : failed to queue submit!");
-                    return false;
-                }
-            }
-
-            m_device->WaitGraphicsQueueIdle();
-        }
-
-        return true;
+    bool CmdBuffer::IsReady() const {
+        return m_buffer != VK_NULL_HANDLE && m_cmdPool && m_device && m_device->IsReady();
     }
 
-    bool CmdBuffer::Begin(const VkCommandBufferUsageFlagBits &usage) {
+    bool CmdBuffer::Begin(VkCommandBufferUsageFlags usage) {
         EVK_TRACY_ZONE;
 
         if (m_isBegin) {
@@ -166,12 +80,10 @@ namespace EvoVulkan::Types {
             return false;
         }
 
-        VkCommandBufferBeginInfo cmdBufInfo = {};
-        cmdBufInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        cmdBufInfo.flags = usage;
+        VkCommandBufferBeginInfo beginInfo = Tools::Initializers::CommandBufferBeginInfo();
+        beginInfo.flags = usage;
 
-        auto result = vkBeginCommandBuffer(m_buffer, &cmdBufInfo);
-        if (result != VK_SUCCESS) {
+        if (vkBeginCommandBuffer(m_buffer, &beginInfo) != VK_SUCCESS) {
             VK_ERROR("CmdBuffer::Begin() : failed to begin command buffer!");
             return false;
         }
@@ -181,22 +93,46 @@ namespace EvoVulkan::Types {
         return true;
     }
 
-    bool CmdBuffer::ExecuteSingleTime(
-        const Device *device,
-        const CmdPool *cmdPool,
-        const std::function<bool(CmdBuffer*)> &fun
-    ) {
+    bool CmdBuffer::End(bool doExecute) {
         EVK_TRACY_ZONE;
 
-        auto&& cmdBuffer = BeginSingleTime(device, cmdPool);
-        if (!cmdBuffer || !fun) {
+        if (!m_isBegin) {
+            return false;
+        }
+        m_isBegin = false;
+
+        if (const VkResult result = vkEndCommandBuffer(m_buffer); result != VK_SUCCESS) {
+            VK_ERROR("CmdBuffer::End() : failed to end command buffer! Reason: {}", Tools::Convert::result_to_description(result));
             return false;
         }
 
-        const bool result = fun(cmdBuffer);
+        if (!doExecute) {
+            return true;
+        }
 
-        delete cmdBuffer;
+        VkSubmitInfo submitInfo = Tools::Initializers::SubmitInfo();
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &m_buffer;
 
-        return result;
+        VkResult result = VK_SUCCESS;
+        {
+            EVK_TRACY_ZONE_N("vkQueueSubmit");
+            result = vkQueueSubmit(m_device->GetQueues()->GetGraphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE);
+        }
+
+        if (result == VK_ERROR_DEVICE_LOST) {
+            VK_ERROR("CmdBuffer::End() : device lost during queue submit!");
+            m_device->OnDeviceLost();
+            return false;
+        }
+
+        if (result != VK_SUCCESS) {
+            VK_HALT("CmdBuffer::End() : failed to queue submit! Reason: {}", Tools::Convert::result_to_description(result));
+            return false;
+        }
+
+        m_device->WaitGraphicsQueueIdle();
+
+        return true;
     }
 }

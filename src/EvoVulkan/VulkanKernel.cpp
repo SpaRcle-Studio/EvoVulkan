@@ -5,575 +5,597 @@
 #include <EvoVulkan/VulkanKernel.h>
 #include <EvoVulkan/Complexes/Shader.h>
 
-EvoVulkan::Core::VulkanKernel::~VulkanKernel() = default;
+#include <Utils/Types/Thread.h>
 
-bool EvoVulkan::Core::VulkanKernel::PreInit(
-        const std::string& appName,
-        const std::string& engineName,
-        const std::string& glslc,
-        const std::vector<const char*>& instExtensions,
-        const std::vector<const char*>& validationLayers)
-{
-    EVK_TRACY_ZONE;
-    VK_GRAPH("VulkanKernel::PreInit() : pre-initializing Evo Vulkan kernel...");
-
-    uint32_t instanceVersion = VK_API_VERSION_1_0;
-    auto&& FN_vkEnumerateInstanceVersion = PFN_vkEnumerateInstanceVersion(vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
-    if (FN_vkEnumerateInstanceVersion) {
-        FN_vkEnumerateInstanceVersion(&instanceVersion);
-    }
-
-    uint32_t major = VK_VERSION_MAJOR(instanceVersion);
-    uint32_t minor = VK_VERSION_MINOR(instanceVersion);
-    uint32_t patch = VK_VERSION_PATCH(instanceVersion);
-
-    VK_LOG("VulkanKernel::PreInit() : vulkan version: " + std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch));
-
-    m_appName          = appName;
-    m_engineName       = engineName;
-    m_instExtensions   = instExtensions;
-
-    Complexes::GLSLCompiler::Instance().Init(glslc);
-
-    //m_instExtensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
-
-#ifdef _WIN32
-    //m_instExtensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
-#else
-    #ifdef EVK_ANDROID
-    #else
-	    //m_instExtensions.push_back(VK_KHR_XCB_SURFACE_EXTENSION_NAME);
-    #endif
-#endif
-
-    VK_GRAPH("VulkanKernel::PreInit() : creating vulkan instance...");
-
-    std::string supportedExtMsg = "VulkanKernel::PreInit() : supported instance extensions:";
-    auto&& supportedExtensions = Tools::GetSupportedInstanceExtensions();
-    for (auto&& extension : supportedExtensions) {
-        supportedExtMsg.append("\n\t").append(extension);
-    }
-    VK_LOG(supportedExtMsg);
-
-    uint32_t layerCount;
-    vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
-    std::vector<VkLayerProperties> availableLayers(layerCount);
-    vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
-
-    std::string supportedLayersMsg = "VulkanKernel::PreInit() : supported instance layers:";
-    for (auto&& layer : availableLayers) {
-        supportedLayersMsg.append("\n\t").append(layer.layerName);
-    }
-    VK_LOG(supportedLayersMsg);
-
-    for (auto&& layer : validationLayers) {
-        if (std::find_if(availableLayers.begin(), availableLayers.end(), [&layer](auto&& data) {
-            return strcmp(layer, data.layerName) == 0;
-        }) != availableLayers.end()) {
-            m_validationLayers.emplace_back(layer);
-        }
-        else {
-            VK_WARN("VulkanKernel::PreInit() : layer " + std::string(layer) + " is not supported!");
+namespace EvoVulkan::Core {
+    namespace Details {
+        static const char* FrameResultToString(FrameResult result) {
+            switch (result) {
+                case FrameResult::None: return "None";
+                case FrameResult::Success: return "Success";
+                case FrameResult::Error: return "Error";
+                case FrameResult::Fatal: return "Fatal";
+                case FrameResult::DeviceLost: return "Device lost";
+                case FrameResult::OutOfDate: return "Out of date";
+                case FrameResult::Dirty: return "Dirty";
+                case FrameResult::Suboptimal: return "Suboptimal";
+                default: return "Unknown";
+            }
         }
     }
 
-    if (m_validationLayers.empty() && m_validationLayersEnabled) {
-        m_validationLayersEnabled = false;
-        VK_WARN("VulkanKernel::PreInit() : validation is disabled!");
-    }
+    bool VulkanKernel::PreInit(
+        const SR_UTILS_NS::String& appName,
+        const SR_UTILS_NS::String& engineName,
+        const SR_UTILS_NS::String& glslc,
+        const SR_UTILS_NS::Vector<const char*>& instExtensions,
+        const SR_UTILS_NS::Vector<const char*>& validationLayers
+    ) {
+        EVK_TRACY_ZONE;
+        VK_GRAPH("VulkanKernel::PreInit() : pre-initializing Evo Vulkan kernel...");
 
-    m_instance = Types::Instance::Create(
-        m_appName,
-        m_engineName,
-        std::move(supportedExtensions),
-        m_instExtensions,
-        m_validationLayers,
-        m_gpuAssistEnabled,
-        m_validationLayersEnabled,
-        m_validationDebugEnabled);
-
-    if (m_instance == VK_NULL_HANDLE) {
-        VK_ERROR("VulkanKernel::PreInit() : failed to create vulkan instance!");
-        return false;
-    }
-
-    if (m_validationDebugEnabled) {
-        m_debugMessenger = Tools::SetupDebugMessenger(*m_instance);
-        if (m_debugMessenger == VK_NULL_HANDLE) {
-            VK_ERROR("VulkanKernel::PreInit() : failed to setup debug messenger! Trying to continue...");
+        /// the function is absent in a Vulkan 1.0 loader
+        uint32_t instanceVersion = VK_API_VERSION_1_0;
+        if (const auto pEnumerateInstanceVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"))) {
+            pEnumerateInstanceVersion(&instanceVersion);
         }
-    }
 
-    m_isPreInitialized = true;
+        VK_LOG("VulkanKernel::PreInit() : vulkan version: {}.{}.{}",
+            VK_API_VERSION_MAJOR(instanceVersion), VK_API_VERSION_MINOR(instanceVersion), VK_API_VERSION_PATCH(instanceVersion));
 
-    return true;
-}
+        m_appName = appName;
+        m_engineName = engineName;
+        m_instExtensions = instExtensions;
 
-bool EvoVulkan::Core::VulkanKernel::Init(
-        const std::function<VkSurfaceKHR(const VkInstance&)>& platformCreate,
-        void* windowHandle,
-        const std::vector<const char*>& deviceExtensions,
-        bool enableSampleShading,
-        bool enableDynamicRendering,
-        bool enableMultisampling,
-        bool vsync)
-{
-    VK_GRAPH("VulkanKernel::Init() : initializing Evo Vulkan kernel...");
+        Complexes::GLSLCompiler::Instance().externalCompiler = glslc;
 
-    //!=============================================[Create surface]====================================================
-
-    if (windowHandle) {
-        VK_GRAPH("VulkanKernel::Init() : creating vulkan surface...");
-        m_surface = Tools::CreateSurface(*m_instance, platformCreate, windowHandle);
-        if (!m_surface) {
-            VK_ERROR("VulkanKernel::Init() : failed to create vulkan surface!");
-            return false;
+        SR_UTILS_NS::String supportedExtensionsLog;
+        for (auto&& extension : Tools::GetSupportedInstanceExtensions()) {
+            supportedExtensionsLog.append("\n\t").append(extension.extensionName);
         }
-    }
-    else {
-        VK_WARN("VulkanKernel::Init() : window handle is not set! Can't create a surface.");
-    }
+        VK_LOG("VulkanKernel::PreInit() : supported instance extensions:{}", supportedExtensionsLog);
 
-    //!==========================================[Create logical device]================================================
+        uint32_t layersCount = 0;
+        vkEnumerateInstanceLayerProperties(&layersCount, nullptr);
+        SR_UTILS_NS::Vector<VkLayerProperties> availableLayers(layersCount);
+        vkEnumerateInstanceLayerProperties(&layersCount, availableLayers.data());
 
-    VK_GRAPH("VulkanKernel::Init() : creating vulkan logical device...");
-
-    Types::EvoDeviceCreateInfo deviceCreateInfo;
-    deviceCreateInfo.pInstance = m_instance;
-    deviceCreateInfo.pSurface = m_surface;
-    deviceCreateInfo.enableSampleShading = enableSampleShading;
-    deviceCreateInfo.sampleCount = m_sampleCount;
-    deviceCreateInfo.multisampling = enableMultisampling;
-    deviceCreateInfo.rayTracing = IsRayTracingRequired();
-    deviceCreateInfo.extensions = deviceExtensions;
-    deviceCreateInfo.dynamicRendering = enableDynamicRendering;
-    deviceCreateInfo.validationLayers = m_validationLayersEnabled ? m_validationLayers : std::vector<const char*>();
-
-    m_device = Types::Device::Create(std::move(deviceCreateInfo));
-    if (!m_device) {
-        VK_ERROR("VulkanKernel::Init() : failed to create evo device!");
-        return false;
-    }
-
-    if (auto&& pQueues = m_device->GetQueues(); !pQueues || !pQueues->IsReady()) {
-        VK_ERROR("VulkanKernel::Init() : something went wrong! Family queues aren't ready...");
-        return false;
-    }
-
-    if (!m_device->IsReady()) {
-        VK_ERROR("VulkanKernel::Init() : something went wrong! Device isn't ready...");
-        return false;
-    }
-
-    /// так как при создании устройства мы передаем ему желаемое значение,
-    /// то нам стоит переспросить у устройства реальное значение, которое оно поддерживает
-    m_sampleCount = EVK_MIN(m_device->GetMSAASamples(), m_sampleCount);
-
-    VK_LOG("VulkanKernel::Init() : supported and used MSAA sample count is " + std::to_string(m_device->GetMSAASamples()));
-
-    //!=============================================[Create allocator]==================================================
-
-    VK_LOG("VulkanKernel::Init() : creating allocator...");
-    m_allocator = Memory::Allocator::Create(m_device);
-
-    //!========================================[Create descriptor manager]==============================================
-
-    VK_LOG("VulkanKernel::Init() : creating descriptor manager...");
-    m_descriptorManager = Core::DescriptorManager::Create(m_device);
-    if (!m_descriptorManager) {
-        VK_ERROR("VulkanKernel::Init() : failed to create descriptor manager!");
-        return false;
-    }
-
-    //!=============================================[Init surface]======================================================
-
-    if (m_surface) {
-        if (!m_surface->Init(m_device)) {
-            VK_ERROR("VulkanKernel::Init() : failed to create initialize surface!");
-            return false;
+        SR_UTILS_NS::String supportedLayersLog;
+        for (auto&& layer : availableLayers) {
+            supportedLayersLog.append("\n\t").append(layer.layerName);
         }
-    }
+        VK_LOG("VulkanKernel::PreInit() : supported instance layers:{}", supportedLayersLog);
 
-    //!===========================================[Create command pool]=================================================
+        for (auto&& pLayer : validationLayers) {
+            bool isSupported = false;
+            for (auto&& availableLayer : availableLayers) {
+                isSupported |= strcmp(pLayer, availableLayer.layerName) == 0;
+            }
 
-    m_cmdPool = Types::CmdPool::Create(m_device, m_device->GetQueues()->GetGraphicsIndex(), false);
-    if (!m_cmdPool) {
-        VK_ERROR("VulkanKernel::Init() : failed to create command pool!");
-        return false;
-    }
+            if (isSupported) {
+                m_validationLayers.emplace_back(pLayer);
+            }
+            else {
+                VK_WARN("VulkanKernel::PreInit() : layer {} is not supported!", pLayer);
+            }
+        }
 
-    m_resettableCmdPool = Types::CmdPool::Create(m_device, m_device->GetQueues()->GetGraphicsIndex(), true);
-    if (!m_resettableCmdPool) {
-        VK_ERROR("VulkanKernel::Init() : failed to create transient command pool!");
-        return false;
-    }
+        if (m_validationLayers.empty() && m_validationLayersEnabled) {
+            m_validationLayersEnabled = false;
+            VK_WARN("VulkanKernel::PreInit() : validation is disabled!");
+        }
 
-    m_computeCmdPool = Types::CmdPool::Create(m_device, m_device->GetQueues()->GetComputeIndex(), false);
-    if (!m_computeCmdPool) {
-        VK_ERROR("VulkanKernel::Init() : failed to create compute command pool!");
-        return false;
-    }
+        VK_GRAPH("VulkanKernel::PreInit() : creating vulkan instance...");
 
-    //!=============================================[Create swapchain]==================================================
-
-    VK_GRAPH("VulkanKernel::Init() : creating vulkan swapchain with sizes: width = " +
-             std::to_string(m_newWidth) + "; height = " + std::to_string(m_newHeight));
-
-    m_width  = m_newWidth;
-    m_height = m_newHeight;
-
-    m_newWidth = -1;
-    m_newHeight = -1;
-
-    if (m_surface) {
-        m_swapchain = Types::Swapchain::Create(
-            *m_instance,
-            m_surface,
-            m_device,
-            m_cmdPool,
-            vsync,
-            m_width,
-            m_height,
-            m_requiredSwapchainImages
+        m_instance = Types::Instance::Create(
+            m_appName,
+            m_engineName,
+            m_instExtensions,
+            m_validationLayers,
+            m_gpuAssistEnabled,
+            m_validationLayersEnabled,
+            m_validationDebugEnabled
         );
 
+        if (!m_instance) {
+            VK_ERROR("VulkanKernel::PreInit() : failed to create vulkan instance!");
+            return false;
+        }
+
+        if (m_validationDebugEnabled) {
+            m_debugMessenger = Tools::SetupDebugMessenger(*m_instance);
+            if (m_debugMessenger == VK_NULL_HANDLE) {
+                VK_ERROR("VulkanKernel::PreInit() : failed to setup debug messenger! Trying to continue...");
+            }
+        }
+
+        m_isPreInitialized = true;
+
+        return true;
+    }
+
+    bool VulkanKernel::Init(
+        const SR_HTYPES_NS::Function<VkSurfaceKHR(const VkInstance&)>& platformCreate,
+        void* windowHandle,
+        const SR_UTILS_NS::Vector<const char*>& deviceExtensions,
+        bool enableDynamicRendering,
+        bool enableMultisampling,
+        bool vsync
+    ) {
+        EVK_TRACY_ZONE;
+        VK_GRAPH("VulkanKernel::Init() : initializing Evo Vulkan kernel...");
+
+        if (windowHandle) {
+            VK_GRAPH("VulkanKernel::Init() : creating vulkan surface...");
+
+            const VkSurfaceKHR surface = platformCreate(*m_instance);
+            if (surface == VK_NULL_HANDLE) {
+                VK_ERROR("VulkanKernel::Init() : failed to create vulkan surface!");
+                return false;
+            }
+
+            m_surface = Types::Surface::Create(surface, *m_instance, windowHandle);
+        }
+        else {
+            VK_WARN("VulkanKernel::Init() : window handle is not set! Can't create a surface.");
+        }
+
+        Types::EvoDeviceCreateInfo deviceCreateInfo;
+        deviceCreateInfo.pInstance = m_instance;
+        deviceCreateInfo.pSurface = m_surface;
+        deviceCreateInfo.multisampling = enableMultisampling;
+        deviceCreateInfo.rayTracing = IsRayTracingRequired();
+        deviceCreateInfo.extensions = deviceExtensions;
+        deviceCreateInfo.dynamicRendering = enableDynamicRendering;
+        if (m_validationLayersEnabled) {
+            deviceCreateInfo.validationLayers = m_validationLayers;
+        }
+
+        m_device = Types::Device::Create(std::move(deviceCreateInfo));
+        if (!m_device) {
+            VK_ERROR("VulkanKernel::Init() : failed to create evo device!");
+            return false;
+        }
+
+        if (!m_device->IsReady()) {
+            VK_ERROR("VulkanKernel::Init() : something went wrong! Device isn't ready...");
+            return false;
+        }
+
+        /// the device may support fewer samples than requested
+        m_sampleCount = EVK_MIN(static_cast<uint32_t>(m_device->GetMSAASamplesCount()), m_sampleCount);
+
+        VK_LOG("VulkanKernel::Init() : supported MSAA sample count is {}, used {}", m_device->GetMSAASamplesCount(), m_sampleCount);
+        VK_LOG("VulkanKernel::Init() : depth format is {}", Tools::Convert::format_to_string(m_device->GetDepthFormat()));
+
+        m_allocator = Memory::Allocator::Create(m_device);
+        if (!m_allocator) {
+            VK_ERROR("VulkanKernel::Init() : failed to create allocator!");
+            return false;
+        }
+
+        m_descriptorManager = Core::DescriptorManager::Create(m_device);
+
+        if (m_surface && !m_surface->Init(m_device)) {
+            VK_ERROR("VulkanKernel::Init() : failed to initialize surface!");
+            return false;
+        }
+
+        const auto graphicsIndex = static_cast<uint32_t>(m_device->GetQueues()->GetGraphicsIndex());
+        const auto computeIndex = static_cast<uint32_t>(m_device->GetQueues()->GetComputeIndex());
+
+        m_cmdPool = Types::CmdPool::Create(m_device, graphicsIndex, false);
+        m_resettableCmdPool = Types::CmdPool::Create(m_device, graphicsIndex, true);
+        m_computeCmdPool = Types::CmdPool::Create(m_device, computeIndex, false);
+        if (!m_cmdPool || !m_resettableCmdPool || !m_computeCmdPool) {
+            VK_ERROR("VulkanKernel::Init() : failed to create command pools!");
+            return false;
+        }
+
+        m_width = m_newWidth;
+        m_height = m_newHeight;
+
+        m_newWidth = -1;
+        m_newHeight = -1;
+
+        if (m_surface) {
+            VK_GRAPH("VulkanKernel::Init() : creating vulkan swapchain with sizes: width = {}; height = {}", m_width, m_height);
+
+            m_swapchain = Types::Swapchain::Create(*m_instance, m_surface, m_device, vsync, m_width, m_height, m_requiredSwapchainImages);
+            if (!m_swapchain || !m_swapchain->IsReady()) {
+                VK_ERROR("VulkanKernel::Init() : failed to create swapchain!");
+                return false;
+            }
+
+            m_swapchainImages = m_swapchain->GetCountImages();
+        }
+        else {
+            VK_LOG("VulkanKernel::Init() : surface is not created! Can't create swapchain.");
+        }
+
+        if (!CreateFrameCmdPools(m_swapchainImages)) {
+            VK_ERROR("VulkanKernel::Init() : failed to create frame command pools!");
+            return false;
+        }
+
+        VK_INFO("VulkanKernel::Init() : Evo Vulkan successfully initialized!");
+
+        return true;
+    }
+
+    bool VulkanKernel::PostInit() {
+        EVK_TRACY_ZONE;
+        VK_INFO("VulkanKernel::PostInit() : post initializing Evo Vulkan kernel...");
+
+        m_computeCmdBuffer = Tools::AllocateCommandBuffer(
+            *m_device,
+            Tools::Initializers::CommandBufferAllocateInfo(*m_computeCmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1)
+        );
+        if (!m_computeCmdBuffer) {
+            VK_ERROR("VulkanKernel::PostInit() : failed to allocate compute command buffer!");
+            return false;
+        }
+
+        if (!ReCreateDrawCmdBuffers()) {
+            VK_ERROR("VulkanKernel::PostInit() : failed to re-create draw command buffers!");
+            return false;
+        }
+
+        if (m_swapchain) {
+            VK_GRAPH("VulkanKernel::PostInit() : creating multisample target...");
+
+            m_multisample = Types::MultisampleTarget::Create(
+                m_device,
+                m_allocator,
+                m_cmdPool,
+                m_swapchain->GetSurfaceWidth(),
+                m_swapchain->GetSurfaceHeight(),
+                { m_swapchain->GetColorFormat() },
+                GetSampleCount(),
+                1 /** layers count */,
+                VK_IMAGE_ASPECT_STENCIL_BIT | VK_IMAGE_ASPECT_DEPTH_BIT,
+                m_device->GetDepthFormat()
+            );
+
+            if (!m_multisample) {
+                VK_ERROR("VulkanKernel::PostInit() : failed to create multisample!");
+                return false;
+            }
+        }
+
+        if (!ReCreateSynchronizations()) {
+            VK_ERROR("VulkanKernel::PostInit() : failed to create synchronizations!");
+            return false;
+        }
+
+        m_pipelineCache = Tools::CreatePipelineCache(*m_device);
+        if (m_pipelineCache == VK_NULL_HANDLE) {
+            VK_ERROR("VulkanKernel::PostInit() : failed to create pipeline cache!");
+            return false;
+        }
+
+        if (!ReCreateFrameBuffers()) {
+            VK_ERROR("VulkanKernel::PostInit() : failed to re-create frame buffers!");
+            return false;
+        }
+
+        m_isPostInitialized = true;
+
+        VK_LOG("VulkanKernel::PostInit() : calling custom on-complete function...");
+        if (!OnComplete()) {
+            VK_ERROR("VulkanKernel::PostInit() : failed to complete Evo Vulkan!");
+            return false;
+        }
+
+        VK_INFO("VulkanKernel::PostInit() : Evo Vulkan successfully post-initialized!");
+
+        m_dirty = false;
+
+        return true;
+    }
+
+    bool VulkanKernel::Destroy() {
+        VK_LOG("VulkanKernel::Destroy() : freeing Evo Vulkan kernel memory...");
+
+        if (m_device) {
+            m_device->WaitQueuesIdle();
+
+            if (m_multisample) {
+                m_multisample->Destroy();
+                m_multisample->Free();
+                m_multisample = nullptr;
+            }
+
+            if (m_descriptorManager) {
+                m_descriptorManager->Free();
+                m_descriptorManager = nullptr;
+            }
+
+            DestroyFrameBuffers();
+
+            if (m_pipelineCache) {
+                Tools::DestroyPipelineCache(*m_device, &m_pipelineCache);
+            }
+
+            DestroySynchronizations();
+
+            if (m_renderPass.IsReady()) {
+                Types::DestroyRenderPass(m_device, &m_renderPass);
+            }
+
+            DestroyDrawCmdBuffers();
+
+            if (m_computeCmdBuffer) {
+                Tools::FreeCommandBuffer(*m_device, *m_computeCmdPool, &m_computeCmdBuffer);
+            }
+        }
+
+        SR_SAFE_DELETE_PTR(m_swapchain);
+        SR_SAFE_DELETE_PTR(m_surface);
+        SR_SAFE_DELETE_PTR(m_cmdPool);
+        SR_SAFE_DELETE_PTR(m_computeCmdPool);
+        SR_SAFE_DELETE_PTR(m_resettableCmdPool);
+
+        for (auto&& pCmdPool : m_frameCmdPools) {
+            delete pCmdPool;
+        }
+        m_frameCmdPools.clear();
+
+        SR_SAFE_DELETE_PTR(m_allocator);
+        SR_SAFE_DELETE_PTR(m_device);
+
+        if (m_debugMessenger != VK_NULL_HANDLE) {
+            Tools::DestroyDebugUtilsMessengerEXT(*m_instance, m_debugMessenger, nullptr);
+            m_debugMessenger = VK_NULL_HANDLE;
+        }
+
+        SR_SAFE_DELETE_PTR(m_instance);
+
+        VK_LOG("VulkanKernel::Destroy() : all resources are freed!");
+
+        return true;
+    }
+
+    bool VulkanKernel::CreateFrameCmdPools(uint32_t count) {
+        const auto graphicsIndex = static_cast<uint32_t>(m_device->GetQueues()->GetGraphicsIndex());
+
+        while (m_frameCmdPools.size() < count) {
+            auto&& pCmdPool = Types::CmdPool::Create(m_device, graphicsIndex, false);
+            if (!pCmdPool) {
+                VK_ERROR("VulkanKernel::CreateFrameCmdPools() : failed to create command pool for frame {}!", m_frameCmdPools.size());
+                return false;
+            }
+            m_frameCmdPools.emplace_back(pCmdPool);
+        }
+
+        return true;
+    }
+
+    bool VulkanKernel::ReCreateDrawCmdBuffers() {
+        EVK_TRACY_ZONE;
+
+        DestroyDrawCmdBuffers();
+
+        const uint32_t count = m_swapchain ? m_swapchain->GetCountImages() : 0;
+        if (!CreateFrameCmdPools(count)) {
+            return false;
+        }
+
+        for (uint32_t i = 0; i < count; ++i) {
+            auto&& commandBuffer = m_drawCmdBuffs.emplace_back(Tools::AllocateCommandBuffer(
+                *m_device,
+                Tools::Initializers::CommandBufferAllocateInfo(*m_frameCmdPools[i], VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1)
+            ));
+
+            if (!commandBuffer) {
+                VK_ERROR("VulkanKernel::ReCreateDrawCmdBuffers() : failed to allocate draw command buffer for frame {}!", i);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    void VulkanKernel::DestroyDrawCmdBuffers() {
+        for (uint32_t i = 0; i < m_drawCmdBuffs.size(); ++i) {
+            if (m_drawCmdBuffs[i]) {
+                Tools::FreeCommandBuffer(*m_device, *m_frameCmdPools[i], &m_drawCmdBuffs[i]);
+            }
+        }
+        m_drawCmdBuffs.clear();
+    }
+
+    bool VulkanKernel::ReCreateFrameBuffers() {
+        EVK_TRACY_ZONE;
+
         if (!m_swapchain) {
-            VK_ERROR("VulkanKernel::Init() : failed to create swapchain!");
+            return true;
+        }
+
+        const uint32_t width = m_swapchain->GetSurfaceWidth();
+        const uint32_t height = m_swapchain->GetSurfaceHeight();
+
+        m_multisample->SetSampleCount(GetSampleCount());
+        if (!m_multisample->ReCreate(width, height)) {
+            VK_ERROR("VulkanKernel::ReCreateFrameBuffers() : failed to re-create multisample target!");
             return false;
         }
 
-        m_swapchainImages = m_swapchain->GetCountImages();
+        DestroyFrameBuffers();
 
-        if (!m_swapchain->IsReady()) {
-            VK_ERROR("VulkanKernel::Init() : swapchain isn't ready!");
-            return false;
+        if (m_renderPass.IsReady()) {
+            Types::DestroyRenderPass(m_device, &m_renderPass);
         }
-    }
-    else {
-        VK_LOG("VulkanKernel::Init() : surface is not created! Can't create swapchain.");
-    }
 
-    m_frameCmdPools.resize(m_swapchainImages);
-    VK_LOG("VulkanKernel::Init() : creating " + std::to_string(m_swapchainImages) + " frame command pools...");
-    for (size_t i = 0; i < m_swapchainImages; ++i) {
-        m_frameCmdPools[i] = Types::CmdPool::Create(m_device, m_device->GetQueues()->GetGraphicsIndex(), false);
-        if (!m_frameCmdPools[i]) {
-            VK_ERROR("VulkanKernel::Init() : failed to create frame command pool for " + std::to_string(i + 1) + " frame!");
-            return false;
-        }
-    }
-
-    VK_LOG("VulkanKernel::Init() : depth format is " + Tools::Convert::format_to_string(m_device->GetDepthFormat()));
-
-    //!=================================================================================================================
-
-    m_isInitialized = true;
-
-    VK_INFO("VulkanKernel::Init() : Evo Vulkan successfully initialized!");
-
-    return true;
-}
-
-bool EvoVulkan::Core::VulkanKernel::PostInit() {
-    VK_INFO("VulkanKernel::PostInit() : post initializing Evo Vulkan kernel...");
-
-    //!=================================================================================================================
-
-    VK_GRAPH("VulkanKernel::PostInit() : allocate draw command buffers...");
-
-    m_countCCB = 1;
-    m_computeCmdBuffers = Tools::AllocateCommandBuffers(
-        *m_device,
-        Tools::Initializers::CommandBufferAllocateInfo(*m_computeCmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, m_countCCB)
-    );
-
-    if (!m_computeCmdBuffers) {
-        VK_ERROR("Vulkan::PostInit() : failed to allocate compute command buffers!");
-        return false;
-    }
-
-    if (!m_offscreenSemaphore) {
-        m_offscreenSemaphore = Tools::CreateVulkanSemaphore(*m_device);
-        if (!m_offscreenSemaphore) {
-            VK_ERROR("VulkanKernel::PostInit() : failed to create offscreen semaphore!");
-            return false;
-        }
-    }
-
-    if (!ReCreateDCBuffers()) {
-        VK_ERROR("VulkanKernel::PostInit() : failed to re-create draw command buffers!");
-        return false;
-    }
-
-    //!=================================================================================================================
-
-    if (m_swapchain) {
-        VK_GRAPH("VulkanKernel::PostInit() : creating multisample target...");
-
-        m_multisample = Types::MultisampleTarget::Create(
+        m_renderPass = Types::CreateSwapchainRenderPass(
             m_device,
-            m_allocator,
-            m_cmdPool,
             m_swapchain,
-            m_swapchain->GetSurfaceWidth(),
-            m_swapchain->GetSurfaceHeight(),
-            { m_swapchain->GetColorFormat() },
             GetSampleCount(),
-            1 /** layers count */,
             VK_IMAGE_ASPECT_STENCIL_BIT | VK_IMAGE_ASPECT_DEPTH_BIT,
             m_device->GetDepthFormat()
         );
 
-        if (!m_multisample) {
-            VK_ERROR("VulkanKernel::PostInit() : failed to create multisample!");
+        if (!m_renderPass.IsReady()) {
+            VK_ERROR("VulkanKernel::ReCreateFrameBuffers() : failed to create render pass!");
             return false;
         }
-    }
 
-    //!=================================================================================================================
+        SR_UTILS_NS::Vector<VkImageView> attachments;
+        if (IsMultisamplingEnabled()) {
+            attachments.push_back(m_multisample->GetResolve(0));
+        }
+        const uint32_t swapchainAttachment = static_cast<uint32_t>(attachments.size());
+        attachments.push_back(VK_NULL_HANDLE);
+        attachments.push_back(m_multisample->GetDepth());
 
-    //if (m_swapchain) {
-    //    VK_GRAPH("VulkanKernel::PostInit() : creating render pass...");
-    //    m_renderPass = Types::CreateRenderPass(
-    //            m_device,
-    //            m_swapchain,
-    //            { } /** color attachments */,
-    //            { } /** input attachments */,
-    //            GetSampleCount(),
-    //            VK_IMAGE_ASPECT_STENCIL_BIT | VK_IMAGE_ASPECT_DEPTH_BIT,
-    //            m_device->GetDepthFormat()
-    //    );
+        VkFramebufferCreateInfo frameBufferCreateInfo = {};
+        frameBufferCreateInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        frameBufferCreateInfo.renderPass = m_renderPass.m_self;
+        frameBufferCreateInfo.attachmentCount = static_cast<uint32_t>(attachments.size());
+        frameBufferCreateInfo.pAttachments = attachments.data();
+        frameBufferCreateInfo.width = width;
+        frameBufferCreateInfo.height = height;
+        frameBufferCreateInfo.layers = 1;
 
-    //    if (!m_renderPass.IsReady()) {
-    //        VK_ERROR("VulkanKernel::PostInit() : failed to create render pass!");
-    //        return false;
-    //    }
-    //}
+        for (uint32_t i = 0; i < m_swapchain->GetCountImages(); ++i) {
+            attachments[swapchainAttachment] = m_swapchain->GetBuffers()[i].m_view;
 
-    //!=================================================================================================================
+            VkFramebuffer frameBuffer = VK_NULL_HANDLE;
+            const VkResult result = vkCreateFramebuffer(*m_device, &frameBufferCreateInfo, nullptr, &frameBuffer);
+            if (result != VK_SUCCESS) {
+                VK_ERROR("VulkanKernel::ReCreateFrameBuffers() : failed to create vulkan frame buffer! Reason: {}", Tools::Convert::result_to_description(result));
+                return false;
+            }
+            m_frameBuffers.push_back(frameBuffer);
+        }
 
-    VK_GRAPH("VulkanKernel::PostInit() : creating synchronizations...");
-    if (!ReCreateSynchronizations(FrameResult::None)) {
-        VK_ERROR("VulkanKernel::PostInit() : failed to create synchronizations!");
-        return false;
-    }
-
-    //!=================================================================================================================
-
-    m_pipelineCache = Tools::CreatePipelineCache(*m_device);
-    if (m_pipelineCache == VK_NULL_HANDLE) {
-        VK_ERROR("VulkanKernel::PostInit() : failed to create pipeline cache!");
-        return false;
-    }
-
-    //!=================================================================================================================
-
-    if (!ReCreateFrameBuffers()) {
-        VK_ERROR("VulkanKernel::PostInit() : failed to re-create frame buffers!");
-        return false;
-    }
-
-    m_isPostInitialized = true;
-
-    VK_LOG("VulkanKernel::PostInit() : calling custom on-complete function...");
-    if (!OnComplete()) {
-        VK_ERROR("VulkanKernel::PostInit() : failed to complete Evo Vulkan!");
-        return false;
-    }
-
-    VK_INFO("VulkanKernel::PostInit() : Evo Vulkan successfully post-initialized!");
-
-    m_dirty = false;
-
-    return true;
-}
-
-bool EvoVulkan::Core::VulkanKernel::Destroy() {
-    VK_LOG("VulkanKernel::Destroy() : freeing Evo Vulkan kernel memory...");
-
-    if (m_device) {
-        m_device->WaitQueuesIdle();
-    }
-
-    if (m_multisample) {
-        m_multisample->Destroy();
-        m_multisample->Free();
-    }
-
-    if (m_descriptorManager)
-        m_descriptorManager->Free();
-
-    if (!m_frameBuffers.empty())
-        DestroyFrameBuffers();
-
-    if (m_pipelineCache)
-        Tools::DestroyPipelineCache(*m_device, &m_pipelineCache);
-
-    DestroySynchronizations(FrameResult::None);
-
-    if (m_renderPass.IsReady())
-        Types::DestroyRenderPass(m_device, &m_renderPass);
-
-    if (m_device) {
-        Tools::DestroyFences(*m_device, m_waitFences);
-    }
-
-    DestroyDCBuffers();
-
-    if (m_computeCmdBuffers) {
-        Tools::FreeCommandBuffers(*m_device, *m_computeCmdPool, &m_computeCmdBuffers, m_countCCB);
-    }
-
-    if (m_device) {
-        Tools::DestroyVulkanSemaphore(*m_device, &m_offscreenSemaphore);
-    }
-
-    EVSafeFreeObject(m_swapchain);
-    EVSafeFreeObject(m_surface);
-    EVSafeFreeObject(m_cmdPool);
-    EVSafeFreeObject(m_computeCmdPool);
-    EVSafeFreeObject(m_resettableCmdPool);
-
-    for (auto& pCmdPool : m_frameCmdPools) {
-        EVSafeFreeObject(pCmdPool);
-    }
-    m_frameCmdPools.clear();
-
-    EVSafeFreeObject(m_allocator);
-    EVSafeFreeObject(m_device);
-
-    if (m_validationLayersEnabled && m_instance) {
-        Tools::DestroyDebugUtilsMessengerEXT(*m_instance, m_debugMessenger, nullptr);
-        m_debugMessenger = VK_NULL_HANDLE;
-    }
-
-    EVSafeFreeObject(m_instance);
-
-    VK_LOG("VulkanKernel::Destroy() : all resources are freed!");
-
-    return true;
-}
-
-bool EvoVulkan::Core::VulkanKernel::ReCreateFrameBuffers() {
-    if (!m_swapchain) {
         return true;
     }
 
-    const uint32_t width = m_swapchain->GetSurfaceWidth();
-    const uint32_t height = m_swapchain->GetSurfaceHeight();
-
-    m_multisample->SetSampleCount(GetSampleCount());
-    m_multisample->ReCreate(width, height);
-
-    DestroyFrameBuffers();
-
-    if (m_renderPass.IsReady()) {
-        Types::DestroyRenderPass(m_device, &m_renderPass);
+    void VulkanKernel::DestroyFrameBuffers() {
+        for (auto&& frameBuffer : m_frameBuffers) {
+            vkDestroyFramebuffer(*m_device, frameBuffer, nullptr);
+        }
+        m_frameBuffers.clear();
     }
 
-    m_renderPass = Types::CreateRenderPass(
-        m_device,
-        m_swapchain,
-        { } /** color attachments */,
-        { } /** input attachments */,
-        GetSampleCount(),
-        VK_IMAGE_ASPECT_STENCIL_BIT | VK_IMAGE_ASPECT_DEPTH_BIT,
-        m_device->GetDepthFormat()
-    );
+    bool VulkanKernel::ReCreateSynchronizations() {
+        EVK_TRACY_ZONE;
 
-    /// -----------------------------------------------------------------
+        const uint32_t framesCount = GetMaxFramesInFlight();
+        const uint32_t imagesCount = m_swapchain ? m_swapchain->GetCountImages() : 0;
 
-    std::vector<VkImageView> attachments = {};
-    attachments.resize(m_renderPass.m_countAttachments);
+        for (uint32_t i = framesCount; i < m_frames.size(); ++i) {
+            Tools::DestroyVulkanSemaphore(*m_device, &m_frames[i].imageAvailable);
+            Tools::DestroyVulkanFence(*m_device, &m_frames[i].inFlightFence);
+        }
+        m_frames.resize(framesCount);
 
-    /// Depth/Stencil attachment is the same for all frame buffers
-    if (IsMultisamplingEnabled()) {
-        attachments[0] = m_multisample->GetResolve(0);
-        attachments[2] = m_multisample->GetDepth();
+        for (uint32_t i = imagesCount; i < m_renderFinished.size(); ++i) {
+            Tools::DestroyVulkanSemaphore(*m_device, &m_renderFinished[i]);
+        }
+        m_renderFinished.resize(imagesCount, VK_NULL_HANDLE);
+
+        for (auto&& frame : m_frames) {
+            /// the semaphore stays signaled if the acquired image was not submitted
+            if (frame.imageAvailable != VK_NULL_HANDLE) {
+                Tools::DestroyVulkanSemaphore(*m_device, &frame.imageAvailable);
+            }
+            frame.imageAvailable = Tools::CreateVulkanSemaphore(*m_device);
+
+            if (frame.inFlightFence == VK_NULL_HANDLE) {
+                frame.inFlightFence = Tools::CreateVulkanFence(*m_device, VK_FENCE_CREATE_SIGNALED_BIT);
+            }
+            if (!frame.imageAvailable || !frame.inFlightFence) {
+                VK_ERROR("VulkanKernel::ReCreateSynchronizations() : failed to create frame synchronization objects!");
+                return false;
+            }
+        }
+
+        for (auto&& semaphore : m_renderFinished) {
+            if (semaphore == VK_NULL_HANDLE) {
+                semaphore = Tools::CreateVulkanSemaphore(*m_device);
+            }
+            if (!semaphore) {
+                VK_ERROR("VulkanKernel::ReCreateSynchronizations() : failed to create render finished semaphore!");
+                return false;
+            }
+        }
+
+        m_imagesInFlight.assign(imagesCount, VK_NULL_HANDLE);
+        m_submitInfo = SubmitInfo();
+
+        if (m_frameIndex >= framesCount) {
+            m_frameIndex = 0;
+        }
+
+        if (m_imageIndex >= imagesCount) {
+            m_imageIndex = 0;
+        }
+
+        return true;
     }
-    else {
-        attachments[1] = m_multisample->GetDepth();
-    }
 
-    VkFramebufferCreateInfo frameBufferCreateInfo = {};
-    frameBufferCreateInfo.sType                   = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    frameBufferCreateInfo.pNext                   = NULL;
-    frameBufferCreateInfo.renderPass              = m_renderPass.m_self;
-    frameBufferCreateInfo.attachmentCount         = m_renderPass.m_countAttachments;
-    frameBufferCreateInfo.pAttachments            = attachments.data();
-    frameBufferCreateInfo.width                   = width;
-    frameBufferCreateInfo.height                  = height;
-    frameBufferCreateInfo.layers                  = 1;
+    bool VulkanKernel::RestoreAfterFailedSubmit() {
+        EVK_TRACY_ZONE;
 
-    /// Create frame buffers for every swap chain image
-    m_frameBuffers.resize(m_countDCB);
-    for (uint32_t i = 0; i < m_countDCB; ++i) {
-        //!attachments[0] = m_swapchain->GetBuffers()[i].m_view;
+        FrameSync& frame = m_frames[m_frameIndex];
 
-        attachments[IsMultisamplingEnabled() ? 1 : 0] = m_swapchain->GetBuffers()[i].m_view;
+        /// nothing will wait for the semaphore signaled by the acquire and nothing will signal the reset fence
+        Tools::DestroyVulkanSemaphore(*m_device, &frame.imageAvailable);
+        Tools::DestroyVulkanFence(*m_device, &frame.inFlightFence);
 
-        auto result = vkCreateFramebuffer(*m_device, &frameBufferCreateInfo, nullptr, &m_frameBuffers[i]);
-
-        if (result != VK_SUCCESS) {
-            VK_ERROR("VulkanKernel::ReCreateFrameBuffers() : failed to create vulkan frame buffer! Reason: " +
-                Tools::Convert::result_to_description(result));
+        frame.imageAvailable = Tools::CreateVulkanSemaphore(*m_device);
+        frame.inFlightFence = Tools::CreateVulkanFence(*m_device, VK_FENCE_CREATE_SIGNALED_BIT);
+        if (!frame.imageAvailable || !frame.inFlightFence) {
+            VK_ERROR("VulkanKernel::RestoreAfterFailedSubmit() : failed to create frame synchronization objects!");
             return false;
         }
+
+        /// an acquired image is returned without a present only together with its swapchain
+        return ReCreate(FrameResult::Dirty);
     }
 
-    return true;
-}
+    void VulkanKernel::DestroySynchronizations() {
+        for (auto&& frame : m_frames) {
+            Tools::DestroyVulkanSemaphore(*m_device, &frame.imageAvailable);
+            Tools::DestroyVulkanFence(*m_device, &frame.inFlightFence);
+        }
+        m_frames.clear();
 
-void EvoVulkan::Core::VulkanKernel::DestroyFrameBuffers() {
-    for (auto & m_frameBuffer : m_frameBuffers)
-        vkDestroyFramebuffer(*m_device, m_frameBuffer, nullptr);
-    m_frameBuffers.clear();
-}
+        for (auto&& semaphore : m_renderFinished) {
+            Tools::DestroyVulkanSemaphore(*m_device, &semaphore);
+        }
+        m_renderFinished.clear();
 
-EvoVulkan::Core::RenderResult EvoVulkan::Core::VulkanKernel::NextFrame() {
-    //if (m_paused) {
-    //    return EvoVulkan::Core::RenderResult::Success;
-    //}
-
-    return Render();
-}
-
-void EvoVulkan::Core::VulkanKernel::WaitFences() {
-    //if (m_device && !m_waitFences.empty()) {
-    //    vkWaitForFences(*m_device, 1, &m_waitFences[m_currentBuffer], VK_TRUE, UINT64_MAX);
-    //}
-}
-
-
-void EvoVulkan::Core::VulkanKernel::WaitDeviceIdle() {
-    if (m_device) {
-        vkDeviceWaitIdle(*m_device);
+        m_imagesInFlight.clear();
     }
-}
 
-void EvoVulkan::Core::VulkanKernel::WaitAllFences() {
-    //if (m_device && !m_waitFences.empty()) {
-    //    vkWaitForFences(*m_device, static_cast<uint32_t>(m_waitFences.size()), m_waitFences.data(), VK_TRUE, UINT64_MAX);
-    //}
+    RenderResult VulkanKernel::NextFrame() {
+        return Render();
+    }
 
-    for (auto& frame : m_frames) {
-        if (!m_device->WaitForFence(frame.inFlightFence)) {
-            return;
+    void VulkanKernel::WaitDeviceIdle() {
+        if (m_device) {
+            vkDeviceWaitIdle(*m_device);
         }
     }
 
-    //if (!GetInFlightFences().empty()) {
-    //    vkWaitForFences(*GetDevice(), GetInFlightFences().size(), GetInFlightFences().data(), VK_TRUE, UINT64_MAX);
-    //}
-}
+    void VulkanKernel::WaitAllFences() {
+        for (auto&& frame : m_frames) {
+            if (!m_device->WaitForFence(frame.inFlightFence)) {
+                return;
+            }
+        }
+    }
 
-EvoVulkan::Core::FrameResult EvoVulkan::Core::VulkanKernel::PrepareFrame() {
-    EVK_TRACY_ZONE;
+    FrameResult VulkanKernel::PrepareFrame() {
+        EVK_TRACY_ZONE;
 
-    if (m_autoSwapChainResize && m_swapchain) {
-        if (m_newWidth > 0 && m_newHeight > 0) {
+        if (m_autoSwapChainResize && m_swapchain && m_newWidth > 0 && m_newHeight > 0) {
             if (static_cast<uint32_t>(m_newWidth) != m_swapchain->GetSurfaceWidth() ||
-                static_cast<uint32_t>(m_newHeight) != m_swapchain->GetSurfaceHeight()) {
+                static_cast<uint32_t>(m_newHeight) != m_swapchain->GetSurfaceHeight()
+            ) {
                 ReCreate(FrameResult::OutOfDate);
             }
             else {
@@ -581,565 +603,298 @@ EvoVulkan::Core::FrameResult EvoVulkan::Core::VulkanKernel::PrepareFrame() {
                 m_newHeight = -1;
             }
         }
-    }
 
-    if (!m_swapchain) {
-        return FrameResult::Success;
-    }
-
-    FrameSync& frame = m_frames[m_frameIndex];
-
-    // 1. Ждём, пока этот sync-slot освободится
-    {
-        EVK_TRACY_ZONE_N("Wait for in-flight fence");
-        EVK_TRACY_ZONE_COLOR(0xffa500);
-        if (!m_device->WaitForFence(frame.inFlightFence)) {
-            return FrameResult::DeviceLost;
+        if (!m_swapchain) {
+            return FrameResult::Success;
         }
-    }
 
-    // 2. Получаем image от swapchain
-    VkResult result = m_swapchain->AcquireNextImage(frame.imageAvailable, &m_imageIndex);
-    if (result == VK_TIMEOUT || result == VK_NOT_READY) {
-        return FrameResult::None;
-    }
-    #ifdef EVK_ANDROID
-        if (result == VK_ERROR_SURFACE_LOST_KHR) {
-            return FrameResult::OutOfDate;
-        }
-    #endif
-    if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-        return FrameResult::OutOfDate;
-    }
-    else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
-        VK_ERROR("VulkanKernel::PrepareFrame() : failed to acquire next image! Reason: " + Tools::Convert::result_to_description(result));
-        if (result == VK_ERROR_DEVICE_LOST) {
-            return FrameResult::DeviceLost;
-        }
-        return FrameResult::Error;
-    }
+        FrameSync& frame = m_frames[m_frameIndex];
 
-    // 3. Если image уже используется — ждём fence
-    if (m_imagesInFlight[m_imageIndex] != VK_NULL_HANDLE) {
-        EVK_TRACY_ZONE_N("Wait for image in-flight fence");
-        EVK_TRACY_ZONE_COLOR(0xff4500);
-        if (!m_device->WaitForFence(m_imagesInFlight[m_imageIndex])) {
-            return FrameResult::DeviceLost;
-        }
-    }
-
-    // 4. Привязываем image к текущему frame fence
-    m_imagesInFlight[m_imageIndex] = frame.inFlightFence;
-
-    return result == VK_SUBOPTIMAL_KHR ? FrameResult::Suboptimal : FrameResult::Success;
-}
-
-EvoVulkan::Core::FrameResult EvoVulkan::Core::VulkanKernel::WaitIdle() {
-    /// TODO: здесь может зависнуть, нужно придумать способ перехвата
-    VkResult result = vkQueueWaitIdle(m_device->GetQueues()->GetGraphicsQueue());
-
-    if (result != VK_SUCCESS) {
-        VK_ERROR("VulkanKernel::SubmitFrame() : failed to queue wait idle! Reason: " +
-                 Tools::Convert::result_to_description(result));
-
-        if (result == VK_ERROR_DEVICE_LOST)
-            return FrameResult::DeviceLost;
-
-        return FrameResult::Error;
-    }
-
-    return EvoVulkan::Core::FrameResult::Success;
-}
-
-void EvoVulkan::Core::VulkanKernel::WaitComputeIdle() {
-    if (m_countCCB == 0) {
-        VK_WARN("VulkanKernel::WaitComputeIdle() : no compute command buffers allocated!");
-        return;
-    }
-
-    VkSubmitInfo submitInfo = {};
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submitInfo.commandBufferCount = m_countCCB;
-    submitInfo.pCommandBuffers = m_computeCmdBuffers;
-
-    vkQueueSubmit(m_device->GetQueues()->GetComputeQueue(), 1, &submitInfo, VK_NULL_HANDLE);
-    vkQueueWaitIdle(m_device->GetQueues()->GetComputeQueue());
-}
-
-EvoVulkan::Core::FrameResult EvoVulkan::Core::VulkanKernel::QueuePresent() {
-    /// Use m_currentImage for semaphore to match the acquired image index
-    //VkResult result = m_swapchain->QueuePresent(m_device->GetQueues()->GetGraphicsQueue(), m_currentImage, m_frameSyncs[m_currentImage].m_renderComplete);
-
-    //FrameSync& frame = m_frames[m_frameIndex];
-    VkResult result = m_swapchain->QueuePresent(m_device->GetQueues()->GetGraphicsQueue(), m_imageIndex, m_renderFinished[m_imageIndex]);
-    #ifdef EVK_ANDROID
-        if (result == VK_ERROR_SURFACE_LOST_KHR) {
-            return FrameResult::OutOfDate;
-        }
-    #endif
-
-    if (result == VK_SUBOPTIMAL_KHR) {
-        /// Reset the flag for the next frame
-       // m_imageAcquiredThisFrame = false;
-        return FrameResult::Suboptimal;
-    }
-
-    if (!((result == VK_SUCCESS) || (result == VK_SUBOPTIMAL_KHR))) {
-        if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-            /// Swap chain is no longer compatible with the surface and needs to be recreated
-            return FrameResult::OutOfDate;
-        }
-        else {
-            VK_ERROR("VulkanKernel::WaitIdle() : failed to queue present! Reason: " +
-                     Tools::Convert::result_to_description(result));
-
-            if (result == VK_ERROR_DEVICE_LOST) {
-                /// Reset the flag for the next frame
-               // m_imageAcquiredThisFrame = false;
+        {
+            EVK_TRACY_ZONE_N("Wait for in-flight fence");
+            EVK_TRACY_ZONE_COLOR(0xffa500);
+            if (!m_device->WaitForFence(frame.inFlightFence)) {
                 return FrameResult::DeviceLost;
             }
+        }
 
-            /// Reset the flag for the next frame
-            //m_imageAcquiredThisFrame = false;
-            return FrameResult::Error;
+        const VkResult result = m_swapchain->AcquireNextImage(frame.imageAvailable, &m_imageIndex);
+        if (result == VK_TIMEOUT || result == VK_NOT_READY) {
+            return FrameResult::None;
+        }
+
+    #ifdef EVK_ANDROID
+        if (result == VK_ERROR_SURFACE_LOST_KHR) {
+            return FrameResult::OutOfDate;
+        }
+    #endif
+
+        if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+            return FrameResult::OutOfDate;
+        }
+
+        if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+            VK_ERROR("VulkanKernel::PrepareFrame() : failed to acquire next image! Reason: {}", Tools::Convert::result_to_description(result));
+            return result == VK_ERROR_DEVICE_LOST ? FrameResult::DeviceLost : FrameResult::Error;
+        }
+
+        /// the swapchain may return an image which is still used by another frame in flight
+        if (m_imagesInFlight[m_imageIndex] != VK_NULL_HANDLE) {
+            EVK_TRACY_ZONE_N("Wait for image in-flight fence");
+            EVK_TRACY_ZONE_COLOR(0xff4500);
+            if (!m_device->WaitForFence(m_imagesInFlight[m_imageIndex])) {
+                return FrameResult::DeviceLost;
+            }
+        }
+
+        m_imagesInFlight[m_imageIndex] = frame.inFlightFence;
+
+        return result == VK_SUBOPTIMAL_KHR ? FrameResult::Suboptimal : FrameResult::Success;
+    }
+
+    FrameResult VulkanKernel::WaitIdle() {
+        /// vkQueueWaitIdle has no timeout: it does not return if the GPU hangs
+        const VkResult result = vkQueueWaitIdle(m_device->GetQueues()->GetGraphicsQueue());
+        if (result == VK_SUCCESS) {
+            return FrameResult::Success;
+        }
+
+        VK_ERROR("VulkanKernel::WaitIdle() : failed to queue wait idle! Reason: {}", Tools::Convert::result_to_description(result));
+
+        return result == VK_ERROR_DEVICE_LOST ? FrameResult::DeviceLost : FrameResult::Error;
+    }
+
+    void VulkanKernel::WaitComputeIdle() {
+        if (!m_computeCmdBuffer) {
+            VK_WARN("VulkanKernel::WaitComputeIdle() : compute command buffer is not allocated!");
+            return;
+        }
+
+        VkSubmitInfo submitInfo = Tools::Initializers::SubmitInfo();
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &m_computeCmdBuffer;
+
+        vkQueueSubmit(m_device->GetQueues()->GetComputeQueue(), 1, &submitInfo, VK_NULL_HANDLE);
+        vkQueueWaitIdle(m_device->GetQueues()->GetComputeQueue());
+    }
+
+    FrameResult VulkanKernel::SubmitFrame() {
+        return QueuePresent();
+    }
+
+    FrameResult VulkanKernel::QueuePresent() {
+        const VkResult result = m_swapchain->QueuePresent(m_device->GetQueues()->GetPresentQueue(), m_imageIndex, m_renderFinished[m_imageIndex]);
+
+        switch (result) {
+            case VK_SUCCESS:
+                return FrameResult::Success;
+            case VK_SUBOPTIMAL_KHR:
+                return FrameResult::Suboptimal;
+        #ifdef EVK_ANDROID
+            case VK_ERROR_SURFACE_LOST_KHR:
+        #endif
+            case VK_ERROR_OUT_OF_DATE_KHR:
+                return FrameResult::OutOfDate;
+            default:
+                VK_ERROR("VulkanKernel::QueuePresent() : failed to queue present! Reason: {}", Tools::Convert::result_to_description(result));
+                return result == VK_ERROR_DEVICE_LOST ? FrameResult::DeviceLost : FrameResult::Error;
         }
     }
 
-    /// Reset the flag for the next frame after successful present
-   // m_imageAcquiredThisFrame = false;
+    bool VulkanKernel::ReCreate(FrameResult reason) {
+        EVK_TRACY_ZONE;
 
-    return EvoVulkan::Core::FrameResult::Success;
-}
+        VK_LOG("VulkanKernel::ReCreate() : pending size = {}x{}, reason = {}", m_newWidth, m_newHeight, Details::FrameResultToString(reason));
 
-EvoVulkan::Core::FrameResult EvoVulkan::Core::VulkanKernel::SubmitFrame() {
-    //if (auto&& result = WaitIdle(); result != FrameResult::Success) {
-    //    return result;
-    //}
+        for (auto&& fence : m_imagesInFlight) {
+            fence = VK_NULL_HANDLE;
+        }
 
-    return QueuePresent();
-}
+        const bool isSurfaceChanged = reason == FrameResult::OutOfDate || reason == FrameResult::Suboptimal;
 
-bool EvoVulkan::Core::VulkanKernel::ReCreate(FrameResult reason) {
-    EVK_TRACY_ZONE;
-
-    const char* pReason = "Unknown";
-    switch (reason) {
-        case FrameResult::None: pReason = "None"; break;
-        case FrameResult::Success: pReason = "Success"; break;
-        case FrameResult::Error: pReason = "Error"; break;
-        case FrameResult::Fatal: pReason = "Fatal"; break;
-        case FrameResult::DeviceLost: pReason = "Device lost"; break;
-        case FrameResult::OutOfDate: pReason = "Out of date"; break;
-        case FrameResult::Dirty: pReason = "Dirty"; break;
-        case FrameResult::Suboptimal: pReason = "Suboptimal"; break;
-        default: break;
-    }
-
-    VK_LOG(
-        "VulkanKernel::ReCreate() : pending size = " + std::to_string(m_newWidth) + "x" + std::to_string(m_newHeight) +
-        ", reason = " + pReason
-    );
-
-    /// Reset the flag when recreating swapchain
-  //  m_imageAcquiredThisFrame = false;
-
-    for (auto& frame : m_imagesInFlight) {
-        frame = VK_NULL_HANDLE;
-    }
-
-    if (reason == FrameResult::OutOfDate || reason == FrameResult::Suboptimal) {
-        if (!m_autoSwapChainResize) {
-            /// ждем пока управляющая сторона передаст размеры окна, иначе будет рассинхрон
+        if (isSurfaceChanged && !m_autoSwapChainResize) {
+            /// the window reports the new size, otherwise sizes of the surface and the swapchain differ
             while (true) {
                 EVK_TRACY_ZONE_N("Wait for window resize");
 
-                std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                {
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
 
-                PollWindowEvents();
+                    PollWindowEvents();
 
-                if (!IsWindowValid()) {
-                    VK_LOG("VulkanKernel::ReCreate() : window was closed.");
-                    break;
+                    if (!IsWindowValid()) {
+                        VK_LOG("VulkanKernel::ReCreate() : window was closed.");
+                        break;
+                    }
+
+                    if (m_newWidth != -1 && m_newHeight != -1) {
+                        break;
+                    }
                 }
 
-                if (m_newWidth != -1 && m_newHeight != -1) {
-                    break;
-                }
+                SR_HTYPES_NS::Thread::Sleep(1);
             }
         }
 
-        std::lock_guard<std::recursive_mutex> lock(m_mutex);
-
-        if (!m_isPostInitialized) {
+        if (isSurfaceChanged && !m_isPostInitialized) {
             VK_ERROR("VulkanKernel::ReCreate() : kernel is not ready!");
             return false;
         }
 
         WaitAllFences();
-        /// У vkDeviceWaitIdle нет таймаута: на зависшем GPU он не вернётся
+
+        /// vkDeviceWaitIdle has no timeout: it does not return if the GPU hangs
         if (m_device->IsLost()) {
             return false;
         }
         vkDeviceWaitIdle(*m_device);
 
-        /// OutOfDate/Suboptimal может прийти без нового размера окна (например, при авто-ресайзе размер
-        /// уже применен), тогда пересоздаем свопчейн с текущим размером
-        if (m_newWidth > 0 && m_newHeight > 0) {
-            m_width = m_newWidth;
-            m_height = m_newHeight;
+        if (isSurfaceChanged) {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+
+            /// the surface may become out of date without a new size of the window
+            if (m_newWidth > 0 && m_newHeight > 0) {
+                m_width = m_newWidth;
+                m_height = m_newHeight;
+            }
+
+            m_newWidth = -1;
+            m_newHeight = -1;
         }
 
-        m_newWidth = -1;
-        m_newHeight = -1;
-    }
-    else {
-        WaitAllFences();
-        if (m_device->IsLost()) {
+        if (!m_swapchain->SurfaceIsAvailable()) {
+            return true;
+        }
+
+        if (!m_swapchain->ReSetup(m_width, m_height, m_requiredSwapchainImages)) {
+            VK_ERROR("VulkanKernel::ReCreate() : failed to re-setup swapchain!");
             return false;
         }
-        vkDeviceWaitIdle(*m_device);
-    }
 
-    if (!m_swapchain->SurfaceIsAvailable()) {
+        m_swapchainImages = m_swapchain->GetCountImages();
+
+        if (m_drawCmdBuffs.size() != m_swapchainImages) {
+            VK_LOG("VulkanKernel::ReCreate() : swapchain images count changed from {} to {}", m_drawCmdBuffs.size(), m_swapchainImages);
+
+            if (!ReCreateDrawCmdBuffers()) {
+                VK_ERROR("VulkanKernel::ReCreate() : failed to re-create draw command buffers!");
+                return false;
+            }
+        }
+
+        if (!ReCreateFrameBuffers()) {
+            VK_ERROR("VulkanKernel::ReCreate() : failed to re-create frame buffers!");
+            return false;
+        }
+
+        if (!OnResize()) {
+            VK_ERROR("VulkanKernel::ReCreate() : failed to resize inherited class!");
+            return false;
+        }
+
+        if (!ReCreateSynchronizations()) {
+            VK_ERROR("VulkanKernel::ReCreate() : failed to re-create synchronizations!");
+            return false;
+        }
+
+        if (!BuildCmdBuffers()) {
+            VK_ERROR("VulkanKernel::ReCreate() : failed to build command buffer!");
+            return false;
+        }
+
+        m_dirty = false;
+
         return true;
     }
 
-    if (!m_swapchain->ReSetup(m_width, m_height, m_requiredSwapchainImages)) {
-        VK_ERROR("VulkanKernel::ReCreate() : failed to re-setup swapchain!");
-        return false;
+    void VulkanKernel::SetMultisampling(uint32_t sampleCount) {
+        if (m_sampleCount == sampleCount) {
+            return;
+        }
+
+        m_sampleCount = sampleCount;
+
+        if (m_device) {
+            const uint32_t maxSampleCount = m_device->GetMSAASamplesCount();
+            m_sampleCount = m_sampleCount == 0 ? maxSampleCount : EVK_MIN(m_sampleCount, maxSampleCount);
+        }
+
+        m_dirty = true;
     }
 
-    m_swapchainImages = m_swapchain->GetCountImages();
+    void VulkanKernel::SetSize(uint32_t width, uint32_t height) {
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
 
-    if (m_countDCB != m_swapchainImages) {
-        VK_LOG("VulkanKernel::ReCreate() : swapchain images count changed from " +
-               std::to_string(m_countDCB) + " to " + std::to_string(m_swapchainImages));
+        const auto signedWidth = static_cast<int32_t>(width);
+        const auto signedHeight = static_cast<int32_t>(height);
+        if ((m_newWidth == signedWidth && m_newHeight == signedHeight) ||
+            (m_autoSwapChainResize && m_newWidth == -1 && m_newHeight == -1 && m_width == width && m_height == height)
+        ) {
+            return;
+        }
 
-        if (!ReCreateDCBuffers()) {
-            VK_ERROR("VulkanKernel::ReCreate() : failed to re-create draw command buffers!");
+        m_newWidth = signedWidth;
+        m_newHeight = signedHeight;
+
+        const bool isPaused = m_newHeight == 0 || m_newWidth == 0;
+        if (isPaused != m_paused) {
+            m_paused = isPaused;
+            VK_LOG("VulkanKernel::SetSize() : window has been {}!", m_paused ? "collapsed" : "expanded");
+        }
+    }
+
+    void VulkanKernel::SetSwapchainImagesCount(uint32_t count) {
+        m_requiredSwapchainImages = count;
+        m_dirty = true;
+    }
+
+    void VulkanKernel::SetGUIEnabled(bool enabled) {
+        m_GUIEnabled = enabled;
+        VK_LOG("VulkanKernel::SetGUIEnabled() : gui is {}!", m_GUIEnabled ? "enabled" : "disabled");
+    }
+
+    bool VulkanKernel::SetValidationLayersEnabled(bool value) {
+        if (m_isPreInitialized) {
+            VK_ERROR("VulkanKernel::SetValidationLayersEnabled() : at this stage it is not possible to set this parameter!");
             return false;
         }
+
+        m_validationLayersEnabled = value;
+
+        return true;
     }
 
-    if (!ReCreateFrameBuffers()) {
-        VK_ERROR("VulkanKernel::ReCreate() : failed to re-create frame buffers!");
-        return false;
-    }
-
-    if (!OnResize()) {
-        VK_ERROR("VulkanKernel::ReCreate() : failed to resize inherited class!");
-        return false;
-    }
-
-    if (!ReCreateSynchronizations(reason)) {
-        VK_ERROR("VulkanKernel::ReCreate() : failed to re-create synchronizations!");
-       // m_imageAcquiredThisFrame = false;  ///< Reset flag on error
-        return false;
-    }
-
-    /// Reset the flag after recreating swapchain
-  //  m_imageAcquiredThisFrame = false;
-
-    if (!BuildCmdBuffers()) {
-        VK_ERROR("VulkanKernel::ReCreate() : failed to build command buffer!");
-        return false;
-    }
-
-    m_dirty = false;
-
-    return true;
-}
-
-void EvoVulkan::Core::VulkanKernel::SetMultisampling(uint32_t sampleCount) {
-    if (m_sampleCount == sampleCount) {
-        return;
-    }
-
-    m_sampleCount = sampleCount;
-
-    if (m_device) {
-        if (m_sampleCount == 0) {
-            m_sampleCount = m_device->GetMSAASamplesCount();
-        }
-        else {
-            m_sampleCount = EVK_MIN(m_sampleCount, m_device->GetMSAASamplesCount());
-        }
-    }
-
-    m_dirty = true;
-}
-
-void EvoVulkan::Core::VulkanKernel::SetSize(uint32_t width, uint32_t height)  {
-    std::lock_guard<std::recursive_mutex> lock(m_mutex);
-
-    const int32_t signedWidth = static_cast<int32_t>(width);
-    const int32_t signedHeight = static_cast<int32_t>(height);
-    if ((m_newWidth == signedWidth && m_newHeight == signedHeight) ||
-        (m_autoSwapChainResize && m_newWidth == -1 && m_newHeight == -1 && m_width == width && m_height == height)) {
-        return;
-    }
-
-    m_newWidth  = width;
-    m_newHeight = height;
-
-    bool oldPause = m_paused;
-    m_paused = m_newHeight == 0 || m_newWidth == 0;
-    if (oldPause != m_paused) {
-        if (m_paused) {
-            VK_LOG("VulkanKernel::SetSize() : window has been collapsed!");
-        }
-        else {
-            VK_LOG("VulkanKernel::SetSize() : window has been expanded!");
-        }
-    }
-}
-
-uint32_t EvoVulkan::Core::VulkanKernel::GetCountBuildIterations() const {
-    return m_swapchain->GetCountImages();
-}
-
-void EvoVulkan::Core::VulkanKernel::SetSwapchainImagesCount(uint32_t count) {
-    m_requiredSwapchainImages = count;
-    m_dirty = true;
-}
-
-void EvoVulkan::Core::VulkanKernel::SetGUIEnabled(bool enabled)
-{
-    if ((m_GUIEnabled = enabled)) {
-        VK_LOG("VulkanKernel::SetGUIEnabled() : gui is enabled!");
-    }
-    else {
-        VK_LOG("VulkanKernel::SetGUIEnabled() : gui is disabled!");
-    }
-}
-
-void EvoVulkan::Core::VulkanKernel::DestroySynchronizations(FrameResult reason) {
-    for (auto&& frame : m_frames) {
-        Tools::DestroyVulkanSemaphore(*GetDevice(), &frame.imageAvailable);
-        //Tools::DestroyVulkanSemaphore(*GetDevice(), &frame.renderFinished);
-        if (reason != FrameResult::OutOfDate && reason != FrameResult::Suboptimal) {
-            Tools::DestroyVulkanFence(*GetDevice(), &frame.inFlightFence);
-        }
-    }
-
-    //for (auto&& semaphore : m_imageAvailable) {
-    //    Tools::DestroyVulkanSemaphore(*GetDevice(), &semaphore);
-    //}
-
-    for (auto&& semaphore : m_renderFinished) {
-        Tools::DestroyVulkanSemaphore(*GetDevice(), &semaphore);
-    }
-
-    if (reason != FrameResult::OutOfDate && reason != FrameResult::Suboptimal) {
-        m_frames.clear();
-    }
-
-    //for (auto&& sync : m_frameSyncs) {
-    //    if (sync.IsReady()) {
-    //        Tools::DestroySynchronization(*m_device, &sync);
-    //    }
-    //}
-    //m_frameSyncs.clear();
-
-    //for (auto&& imageFence : m_imagesInFlight) {
-    //    Tools::DestroyVulkanFence(*GetDevice(), &imageFence);
-    //}
-    //m_imagesInFlight.clear();
-}
-
-bool EvoVulkan::Core::VulkanKernel::ReCreateSynchronizations(FrameResult /*reason*/) {
-    const uint32_t maxFramesInFlight = GetMaxFramesInFlight();
-    const uint32_t imageCount = m_swapchain ? m_swapchain->GetCountImages() : 0;
-
-    for (uint32_t i = maxFramesInFlight; i < m_frames.size(); ++i) {
-        Tools::DestroyVulkanSemaphore(*GetDevice(), &m_frames[i].imageAvailable);
-        Tools::DestroyVulkanFence(*GetDevice(), &m_frames[i].inFlightFence);
-    }
-    m_frames.resize(maxFramesInFlight, FrameSync{VK_NULL_HANDLE, VK_NULL_HANDLE});
-
-    for (uint32_t i = imageCount; i < m_renderFinished.size(); ++i) {
-        Tools::DestroyVulkanSemaphore(*GetDevice(), &m_renderFinished[i]);
-    }
-    m_renderFinished.resize(imageCount, VK_NULL_HANDLE);
-
-    for (auto& frame : m_frames) {
-        if (frame.imageAvailable == VK_NULL_HANDLE) {
-            frame.imageAvailable = Tools::CreateVulkanSemaphore(*m_device);
-        }
-        if (frame.inFlightFence == VK_NULL_HANDLE) {
-            frame.inFlightFence = Tools::CreateVulkanFence(*m_device, VK_FENCE_CREATE_SIGNALED_BIT);
-        }
-        if (!frame.imageAvailable || !frame.inFlightFence) {
-            VK_ERROR("VulkanKernel::ReCreateSynchronizations() : failed to create frame synchronization objects!");
+    bool VulkanKernel::SetValidationDebugEnabled(bool value) {
+        if (m_isPreInitialized) {
+            VK_ERROR("VulkanKernel::SetValidationDebugEnabled() : at this stage it is not possible to set this parameter!");
             return false;
         }
+
+        m_validationDebugEnabled = value;
+
+        return true;
     }
 
-    for (auto& semaphore : m_renderFinished) {
-        if (semaphore == VK_NULL_HANDLE) {
-            semaphore = Tools::CreateVulkanSemaphore(*m_device);
-        }
-        if (!semaphore) {
-            VK_ERROR("VulkanKernel::ReCreateSynchronizations() : failed to create render finished semaphore!");
+    bool VulkanKernel::SetGPUAssistEnabled(bool value) {
+        if (m_isPreInitialized) {
+            VK_ERROR("VulkanKernel::SetGPUAssistEnabled() : at this stage it is not possible to set this parameter!");
             return false;
         }
+
+        m_gpuAssistEnabled = value;
+
+        return true;
     }
 
-    m_imagesInFlight.assign(imageCount, VK_NULL_HANDLE);
-    m_submitInfo = SubmitInfo();
-    ClearSubmitQueue();
-
-    return true;
-}
-
-bool EvoVulkan::Core::VulkanKernel::SetValidationLayersEnabled(bool value) {
-    if (m_isPreInitialized) {
-        VK_ERROR("VulkanKernel::SetValidationLayersEnabled() : at this stage it is not possible to set this parameter!");
-        return false;
-    }
-
-    m_validationLayersEnabled = value;
-
-    return true;
-}
-
-bool EvoVulkan::Core::VulkanKernel::SetValidationDebugEnabled(bool value) {
-    if (m_isPreInitialized) {
-        VK_ERROR("VulkanKernel::SetValidationDebugEnabled() : at this stage it is not possible to set this parameter!");
-        return false;
-    }
-
-    m_validationDebugEnabled = value;
-
-    return true;
-}
-
-bool EvoVulkan::Core::VulkanKernel::SetGPUAssistEnabled(bool value) {
-    if (m_isPreInitialized) {
-        VK_ERROR("VulkanKernel::SetGPUAssistEnabled() : at this stage it is not possible to set this parameter!");
-        return false;
-    }
-
-    m_gpuAssistEnabled = value;
-
-    return true;
-}
-
-void EvoVulkan::Core::VulkanKernel::ClearSubmitQueue() {
-    m_submitInfo = SubmitInfo();
-
-    m_submitInfo.SetWaitDstStageMask(m_submitPipelineStages);
-    //m_submitInfo.signalSemaphores.emplace_back(m_syncs.m_renderComplete);
-
-    m_submitQueue.clear();
-}
-
-void EvoVulkan::Core::VulkanKernel::AddSubmitQueue(SubmitInfo submitInfo) {
-    m_submitQueue.emplace_back(std::move(submitInfo));
-}
-
-EvoVulkan::Core::DescriptorManager *EvoVulkan::Core::VulkanKernel::GetDescriptorManager() const {
-    if (!m_descriptorManager) {
-        VK_ERROR("VulkanKernel::GetDescriptorManager() : descriptor manager is nullptr!");
-        return nullptr;
-    }
-    return m_descriptorManager;
-}
-
-EvoVulkan::Types::CmdBuffer *EvoVulkan::Core::VulkanKernel::CreateCmd() const {
-    return Types::CmdBuffer::Create(m_device, m_cmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY);
-}
-
-EvoVulkan::Types::CmdBuffer* EvoVulkan::Core::VulkanKernel::CreateSingleTimeCmd() const {
-    return EvoVulkan::Types::CmdBuffer::BeginSingleTime(m_device, m_cmdPool);
-}
-
-uint8_t EvoVulkan::Core::VulkanKernel::GetSampleCount() const {
-    return m_sampleCount;
-}
-
-void EvoVulkan::Core::VulkanKernel::PrintSubmitQueue() {
-    if (m_submitQueue.empty()) {
-        return;
-    }
-
-    std::string log = "VulkanKernel::PrintSubmitQueue() : \n";
-
-    for (auto&& queue : m_submitQueue) {
-        log += "--------------------------------------------------\n";
-        for (auto&& wait : queue.waitSemaphores) {
-            log += "|\twait semaphore   [" + std::to_string((uint64_t)wait) + "]\n";
+    DescriptorManager* VulkanKernel::GetDescriptorManager() const {
+        if (!m_descriptorManager) {
+            VK_ERROR("VulkanKernel::GetDescriptorManager() : descriptor manager is nullptr!");
         }
-        for (auto&& cmd : queue.commandBuffers) {
-            log += "|\tcommand buffer   [" + std::to_string((uint64_t)cmd) + "]\n";
-        }
-        for (auto&& signal : queue.signalSemaphores) {
-            log += "|\tsignal semaphore [" + std::to_string((uint64_t)signal) + "]\n";
-        }
+        return m_descriptorManager;
     }
 
-    log += "--------------------------------------------------";
-
-    VK_LOG(log);
-}
-
-bool EvoVulkan::Core::VulkanKernel::ReCreateDCBuffers() {
-    Tools::DestroyFences(*m_device, m_waitFences);
-
-    DestroyDCBuffers();
-
-    m_countDCB = m_swapchain ? m_swapchain->GetCountImages() : 0;
-    while (m_frameCmdPools.size() < m_countDCB) {
-        auto* pCmdPool = Types::CmdPool::Create(m_device, m_device->GetQueues()->GetGraphicsIndex(), false);
-        if (!pCmdPool) {
-            VK_ERROR("VulkanKernel::ReCreateDCBuffers() : failed to create frame command pool!");
-            return false;
-        }
-        m_frameCmdPools.emplace_back(pCmdPool);
+    uint8_t VulkanKernel::GetMaxFramesInFlight() const noexcept {
+        constexpr uint32_t maxFramesInFlight = 3;
+        return static_cast<uint8_t>(m_swapchain ? EVK_MIN(maxFramesInFlight, m_swapchain->GetCountImages()) : maxFramesInFlight);
     }
-    m_drawCmdBuffs.resize(m_countDCB);
-
-    for (uint32_t i = 0; i < m_countDCB; ++i) {
-        m_drawCmdBuffs[i] = Tools::AllocateCommandBuffer(
-            *m_device,
-            Tools::Initializers::CommandBufferAllocateInfo(*m_frameCmdPools[i], VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1)
-        );
-
-        if (!m_drawCmdBuffs[i]) {
-            VK_ERROR("VulkanKernel::ReCreateDCBuffers() : failed to allocate draw command buffer for " + std::to_string(i + 1) + " frame!");
-            return false;
-        }
-    }
-
-    //!=================================================================================================================
-
-    if (m_countDCB > 0) {
-        VK_GRAPH("VulkanKernel::ReCreateDCBuffers() : creating wait fences...");
-        m_waitFences = Tools::CreateFences(*m_device, m_countDCB);
-        if (m_waitFences.empty()) {
-            VK_ERROR("VulkanKernel::ReCreateDCBuffers() : failed to create wait fences!");
-            return false;
-        }
-    }
-
-    return true;
-}
-
-bool EvoVulkan::Core::VulkanKernel::DestroyDCBuffers() {
-    for (uint32_t i = 0; i < m_drawCmdBuffs.size(); ++i) {
-        if (m_drawCmdBuffs[i]) {
-            Tools::FreeCommandBuffer(*m_device, *m_frameCmdPools[i], &m_drawCmdBuffs[i]);
-        }
-    }
-    m_drawCmdBuffs.clear();
-    return true;
-}
-
-uint8_t EvoVulkan::Core::VulkanKernel::GetMaxFramesInFlight() const noexcept {
-    constexpr int defaultMaxFramesInFlight = 3;
-    if (!m_swapchain) {
-        return defaultMaxFramesInFlight;  ///< Default value when swapchain is not created yet
-    }
-    const int swapchainImageCount = static_cast<int>(m_swapchain->GetCountImages());
-    return std::min(defaultMaxFramesInFlight, swapchainImageCount);
 }

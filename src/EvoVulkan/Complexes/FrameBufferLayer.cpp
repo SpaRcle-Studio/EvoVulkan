@@ -6,11 +6,8 @@
 #include <EvoVulkan/Complexes/Framebuffer.h>
 
 namespace EvoVulkan::Complexes {
-    FrameBufferLayer::FrameBufferLayer(FrameBuffer* pFrameBuffer, uint32_t index, FrameBufferAttachment* pDepth, uint32_t layerCount)
+    FrameBufferLayer::FrameBufferLayer(const FrameBuffer* pFrameBuffer)
         : m_frameBuffer(pFrameBuffer)
-        , m_index(index)
-        , m_depthArray(pDepth)
-        , m_layerCount(layerCount)
     { }
 
     FrameBufferLayer::~FrameBufferLayer() {
@@ -20,106 +17,103 @@ namespace EvoVulkan::Complexes {
         }
     }
 
-    bool FrameBufferLayer::Initialize() {
-        auto&& colorFormats = m_frameBuffer->GetColorFormats();
-        m_colorAttachments.resize(colorFormats.size());
-        m_resolveAttachments.resize(m_frameBuffer->IsMultisampleEnabled() * colorFormats.size());
+    bool FrameBufferLayer::Initialize(uint32_t index, const FrameBufferAttachment* pDepthArray) {
+        EVK_TRACY_ZONE;
 
-        /// =============================================== color targets ==============================================
+        const uint32_t arrayLayersCount = m_frameBuffer->GetArrayLayersCount();
 
-        for (uint32_t i = 0; i < colorFormats.size(); ++i) {
-            const VkImageUsageFlags usageFlags =
-                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                (m_frameBuffer->GetFeatures().colorShaderRead ? VK_IMAGE_USAGE_SAMPLED_BIT : 0) |
-                (m_frameBuffer->GetFeatures().colorTransferSrc ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0) |
-                (m_frameBuffer->GetFeatures().colorTransferDst ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0)
-            ;
-
-            m_colorAttachments[i] = FrameBufferAttachment::CreateColorAttachment(
-                m_frameBuffer,
-                colorFormats[i],
-                usageFlags,
-                m_frameBuffer->GetArrayLayersCount(),
-                m_index /** layer index */
-            );
-
-            if (!m_colorAttachments[i]->Ready()) {
+        for (auto&& format : m_frameBuffer->GetColorFormats()) {
+            auto&& pColorAttachment = m_colorAttachments.emplace_back(m_frameBuffer->CreateColorAttachment(format, arrayLayersCount));
+            if (!pColorAttachment) {
                 VK_ERROR("FrameBufferLayer::Initialize() : failed to create color attachment!");
                 return false;
             }
-        }
 
-        /// ========================================== color resolves targets ==========================================
-
-        if (m_frameBuffer->IsMultisampleEnabled() && !colorFormats.empty()) {
-            for (uint32_t i = 0; i < colorFormats.size(); ++i) {
-                m_resolveAttachments[i] = FrameBufferAttachment::CreateResolveAttachment(
-                    m_frameBuffer,
-                    colorFormats[i],
-                    m_frameBuffer->GetArrayLayersCount(),
-                    m_index /** layer index */
-                );
-
-                if (!m_resolveAttachments[i]) {
-                    VK_ERROR("FrameBufferLayer::Initialize() : failed to create color resolve attachment!");
-                    return false;
-                }
-
-                if (!m_resolveAttachments[i]->Ready()) {
-                    VK_ERROR("FrameBufferLayer::Initialize() : resolve attachment is not ready!");
-                    return false;
-                }
+            if (!m_frameBuffer->IsMultisampleEnabled()) {
+                continue;
             }
-        }
 
-        /// =============================================== depth target ===============================================
-
-        auto&& depthAspect = m_frameBuffer->GetDepthAspect();
-        auto&& depthFormat = m_frameBuffer->GetDepthFormat();
-
-        if (depthAspect != EvoVulkan::Tools::Initializers::EVK_IMAGE_ASPECT_NONE && depthFormat != VK_FORMAT_UNDEFINED) {
-            m_depthAttachment = FrameBufferAttachment::CreateDepthAttachment(
-                m_frameBuffer,
-                m_depthArray,
-                depthFormat,
-                depthAspect,
-                m_frameBuffer->GetArrayLayersCount(),
-                m_index /** layer index */
-            );
-
-            if (!m_depthAttachment || !m_depthAttachment->Ready()) {
-                VK_ERROR("FrameBufferLayer::Initialize() : failed to create depth attachment!");
+            auto&& pResolveAttachment = m_resolveAttachments.emplace_back(m_frameBuffer->CreateResolveAttachment(format, arrayLayersCount));
+            if (!pResolveAttachment) {
+                VK_ERROR("FrameBufferLayer::Initialize() : failed to create color resolve attachment!");
                 return false;
             }
+        }
 
-            /// ========================================== depth resolve target ==========================================
-            /// Create resolve attachment for depth when multisampling is enabled and depthShaderRead is true
-            /// This is needed because multisampled depth images cannot be read directly in shaders with sampler2DArray
-            if (m_frameBuffer->IsMultisampleEnabled() && m_frameBuffer->GetFeatures().depthShaderRead) {
-                m_depthResolveAttachment = FrameBufferAttachment::CreateDepthResolveAttachment(
-                    m_frameBuffer,
-                    depthFormat,
-                    depthAspect,
-                    m_frameBuffer->GetArrayLayersCount(),
-                    m_index /** layer index */
-                );
+        if (!m_frameBuffer->IsDepthEnabled()) {
+            return true;
+        }
 
-                if (!m_depthResolveAttachment) {
-                    VK_ERROR("FrameBufferLayer::Initialize() : failed to create depth resolve attachment!");
-                    return false;
-                }
+        m_depthAttachment = pDepthArray
+            ? FrameBufferAttachment::CreateLayerView(*pDepthArray, index)
+            : m_frameBuffer->CreateDepthAttachment(arrayLayersCount);
 
-                if (!m_depthResolveAttachment->Ready()) {
-                    VK_ERROR("FrameBufferLayer::Initialize() : depth resolve attachment is not ready!");
-                    return false;
-                }
+        if (!m_depthAttachment) {
+            VK_ERROR("FrameBufferLayer::Initialize() : failed to create depth attachment!");
+            return false;
+        }
+
+        if (m_frameBuffer->IsDepthResolveEnabled()) {
+            m_depthResolveAttachment = m_frameBuffer->CreateDepthResolveAttachment(arrayLayersCount);
+            if (!m_depthResolveAttachment) {
+                VK_ERROR("FrameBufferLayer::Initialize() : failed to create depth resolve attachment!");
+                return false;
             }
         }
 
         return true;
     }
 
-    const VkRenderPass FrameBufferLayer::GetRenderPass() const {
+    bool FrameBufferLayer::CreateVulkanFrameBuffer() {
+        EVK_TRACY_ZONE;
+
+        /// the order must be the same as in Types::CreateRenderPass
+        SR_UTILS_NS::Vector<VkImageView> attachments;
+        for (uint32_t i = 0; i < m_colorAttachments.size(); ++i) {
+            attachments.push_back(m_colorAttachments[i]->GetView());
+            if (!m_resolveAttachments.empty()) {
+                attachments.push_back(m_resolveAttachments[i]->GetView());
+            }
+        }
+        if (m_depthAttachment) {
+            attachments.push_back(m_depthAttachment->GetView());
+        }
+        if (m_depthResolveAttachment) {
+            attachments.push_back(m_depthResolveAttachment->GetView());
+        }
+
+        const Types::RenderPass renderPass = m_frameBuffer->GetRenderPass();
+        if (renderPass.m_countAttachments != attachments.size()) {
+            VK_ERROR("FrameBufferLayer::CreateVulkanFrameBuffer() : incompatible attachments!\n\tRender pass: {}\n\tFramebuffer: {}",
+                renderPass.m_countAttachments, attachments.size());
+            return false;
+        }
+
+        const VkExtent2D extent = m_frameBuffer->GetExtent2D();
+
+        VkFramebufferCreateInfo createInfo = {};
+        createInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        createInfo.renderPass = renderPass;
+        createInfo.attachmentCount = static_cast<uint32_t>(attachments.size());
+        createInfo.pAttachments = attachments.data();
+        createInfo.width = extent.width;
+        createInfo.height = extent.height;
+        createInfo.layers = m_frameBuffer->GetArrayLayersCount();
+
+        const VkResult result = vkCreateFramebuffer(*m_frameBuffer->GetDevice(), &createInfo, nullptr, &m_vkFrameBuffer);
+        if (result != VK_SUCCESS) {
+            VK_ERROR("FrameBufferLayer::CreateVulkanFrameBuffer() : failed to create vulkan framebuffer! Reason: {}", Tools::Convert::result_to_description(result));
+            return false;
+        }
+
+        return true;
+    }
+
+    const FrameBufferAttachment* FrameBufferLayer::GetReadableDepthAttachment() const {
+        return m_depthResolveAttachment ? m_depthResolveAttachment.Get() : m_depthAttachment.Get();
+    }
+
+    VkRenderPass FrameBufferLayer::GetRenderPass() const {
         return m_frameBuffer->GetRenderPass();
     }
 }

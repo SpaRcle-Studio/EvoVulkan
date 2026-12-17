@@ -17,29 +17,24 @@ namespace EvoVulkan::Types {
     public:
         ~Surface() override;
 
-        static Surface* Create(const VkSurfaceKHR& surfaceKhr, const VkInstance& instance, void* windowHandle);
+        static Surface* Create(VkSurfaceKHR surface, VkInstance instance, void* pWindowHandle);
 
         operator VkSurfaceKHR() const { return m_surface; }
 
     public:
-        bool Init(const Types::Device* device);
-        bool Replace(VkSurfaceKHR surface, void* windowHandle, const Types::Device* device);
+        bool Init(const Device* pDevice);
+        bool Replace(VkSurfaceKHR surface, void* pWindowHandle, const Device* pDevice);
 
         EVK_NODISCARD bool IsReady() const override;
-        EVK_NODISCARD bool IsInit() const noexcept { return m_isInit; }
-        EVK_NODISCARD VkSurfaceFormatKHR* GetSurfaceFormats() const { return m_surfFormats; }
-        EVK_NODISCARD uint32_t GetCountSurfFmts()  const { return m_countSurfaceFormats; }
+        EVK_NODISCARD const SR_UTILS_NS::Vector<VkSurfaceFormatKHR>& GetSurfaceFormats() const { return m_surfaceFormats; }
         EVK_NODISCARD void* GetHandle() const { return m_windowHandle; }
 
     private:
-        bool                m_isInit              = false;
-        uint32_t            m_countSurfaceFormats = 0;
+        VkSurfaceKHR m_surface = VK_NULL_HANDLE;
+        VkInstance m_instance = VK_NULL_HANDLE;
+        void* m_windowHandle = nullptr;
 
-        VkSurfaceKHR        m_surface             = VK_NULL_HANDLE;
-        VkInstance          m_instance            = VK_NULL_HANDLE;
-
-        VkSurfaceFormatKHR* m_surfFormats         = nullptr;
-        void*               m_windowHandle        = nullptr;
+        SR_UTILS_NS::Vector<VkSurfaceFormatKHR> m_surfaceFormats;
 
     };
 }

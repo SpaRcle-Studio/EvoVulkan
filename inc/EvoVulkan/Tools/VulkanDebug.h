@@ -5,107 +5,88 @@
 #ifndef EVOVULKAN_VULKANDEBUG_H
 #define EVOVULKAN_VULKANDEBUG_H
 
-#include <EvoVulkan/Tools/Singleton.h>
-#include <EvoVulkan/Tools/StringUtils.h>
+#include <EvoVulkan/macros.h>
 
 namespace EvoVulkan::Tools {
-    enum class LogLevel : int {
-        None = 1 << 0,
-        Errors = 1 << 1,
-        Logs = 1 << 2,
-        Warns = 1 << 3,
-        Graphical = 1 << 4,
-        Asserts = 1 << 5,
+    enum class LogLevel : uint8_t {
+        None = 0,
+        Errors = 1 << 0,
+        Logs = 1 << 1,
+        Warns = 1 << 2,
+        Graphical = 1 << 3,
+        Asserts = 1 << 4,
 
         ErrorsOnly = Errors | Warns | Asserts,
 
         Full = Errors | Logs | Warns | Graphical | Asserts
     };
-    typedef int LogLevelFlags;
 
-    class DLL_EVK_EXPORT VkFunctionsHolder : public Tools::Singleton<VkFunctionsHolder> {
-        friend class Tools::Singleton<VkFunctionsHolder>;
+    struct ValidationSettings {
+        bool errorAsAssert = false;
+        bool muteSmallMemoryAllocations = false;
+    };
+
+    ValidationSettings& GetValidationSettings();
+
+    /// Written at the beginning of every message
+    void SetLoggedVideoMemory(uint64_t bytes);
+
+    /// Levels are set for the current thread
+    LogLevel GetLogLevel();
+    void SetLogLevel(LogLevel logLevel);
+
+    void WriteLog(LogLevel logLevel, SR_UTILS_NS::StringView message);
+    bool WriteAssert(SR_UTILS_NS::StringView message);
+
+    inline bool IsLogEnabled(LogLevel logLevel) {
+        return (static_cast<uint8_t>(GetLogLevel()) & static_cast<uint8_t>(logLevel)) != 0;
+    }
+
+    /// Changes the log level of the current thread until the end of the scope
+    class ScopedLogLevel : public SR_UTILS_NS::NonCopyable {
     public:
-        EVK_NODISCARD bool Ready() const;
+        explicit ScopedLogLevel(LogLevel logLevel)
+            : m_previous(GetLogLevel())
+        {
+            SetLogLevel(logLevel);
+        }
 
-    public:
-        void Error(const std::string &msg);
-        void Log(const std::string &msg);
-        void Warn(const std::string &msg);
-        void Graph(const std::string &msg);
-        bool Assert(const std::string &msg);
-
-    public:
-        void PushLogLevel(LogLevel logLevel);
-        void PopLogLevel();
-
-        void Reset();
-
-        EVK_NODISCARD LogLevelFlags GetLogLevel() const;
-
-    public:
-        bool ValidationErrorAsAssert = false;
-        bool ValidationMuteSmallMemoryAllocations = false;
-
-        std::function<bool()> IsSupportGLSLang;
-        std::function<std::vector<uint32_t>(const std::string& path)> ReadSPIRV;
-        std::function<bool(const std::string& path, const std::vector<uint32_t>& spirv)> WriteSPIRV;
-        std::function<std::vector<uint32_t>(const std::string& input, uint32_t threadIndex)> CompileGLSLtoSPIRV;
-        std::function<void(const std::string& command)> ExecuteCommand;
-        std::function<bool(const std::string& path)> CreateFolder;
-        std::function<bool(const std::string& path)> IsExists;
-        std::function<bool(const std::string& path)> Delete;
-
-        std::function<uint64_t(const std::string& path)> GetFileHash;
-        std::function<uint64_t(const std::string& path)> ReadHash;
-        std::function<bool(const std::string& path, uint64_t hash)> WriteHash;
-
-        std::function<void(const std::string &msg)> ErrorCallback;
-        std::function<void(const std::string &msg)> LogCallback;
-        std::function<void(const std::string &msg)> GraphCallback;
-        std::function<void(const std::string &msg)> WarnCallback;
-        std::function<bool(const std::string &msg)> AssertCallback;
+        ~ScopedLogLevel() override {
+            SetLogLevel(m_previous);
+        }
 
     private:
-        std::stack<LogLevel> m_logLevelStack;
-        mutable std::recursive_mutex m_mutex;
+        LogLevel m_previous = LogLevel::Full;
 
     };
 
-    static inline void CreatePath(std::string path, uint32_t offset = 0) {
-        if (path.empty())
-            return;
+    namespace Details {
+        /// A message without arguments is not a format string: it may contain braces
+        inline SR_UTILS_NS::String MakeMessage(SR_UTILS_NS::String message) {
+            return message;
+        }
 
-        if (path.back() != '/')
-            path.append("/");
-
-        auto pos = path.find('/', offset);
-        if (pos != std::string::npos) {
-            auto dir = Tools::Read(path, pos);
-            Tools::VkFunctionsHolder::Instance().CreateFolder(dir);
-            CreatePath(path, pos + 1);
+        template<typename... Args> SR_UTILS_NS::String MakeMessage(const char* pFormat, Args&&... args) requires (sizeof...(Args) > 0) {
+            return SR_UTILS_NS::Format(pFormat, std::forward<Args>(args)...);
         }
     }
 }
 
-#define EVK_MAKE_ASSERT(msg) std::string(msg).append("\nFile: ")           \
-            .append(__FILE__).append("\nLine: ").append(std::to_string(__LINE__)) \
+#define EVK_MESSAGE(...) EvoVulkan::Tools::Details::MakeMessage(__VA_ARGS__)
 
-#define VK_LOG(msg)   EvoVulkan::Tools::VkFunctionsHolder::Instance().Log(msg)
-#define VK_INFO(msg)  EvoVulkan::Tools::VkFunctionsHolder::Instance().Log(msg) // todo!
-#define VK_WARN(msg)  EvoVulkan::Tools::VkFunctionsHolder::Instance().Warn(msg)
-#define VK_ERROR(msg) EvoVulkan::Tools::VkFunctionsHolder::Instance().Error(msg)
-#define VK_GRAPH(msg) EvoVulkan::Tools::VkFunctionsHolder::Instance().Graph(msg);
-#define VK_ASSERT2(expr, msg) (!!(expr) || EvoVulkan::Tools::VkFunctionsHolder::Instance().Assert(EVK_MAKE_ASSERT(msg)))
+/// Arguments are not evaluated if the level is disabled
+#define EVK_WRITE_LOG(logLevel, ...) (EvoVulkan::Tools::IsLogEnabled(logLevel) \
+    ? EvoVulkan::Tools::WriteLog(logLevel, EVK_MESSAGE(__VA_ARGS__).ToStringView()) \
+    : (void)0)
+
+#define VK_LOG(...)   EVK_WRITE_LOG(EvoVulkan::Tools::LogLevel::Logs, __VA_ARGS__)
+#define VK_INFO(...)  EVK_WRITE_LOG(EvoVulkan::Tools::LogLevel::Logs, __VA_ARGS__)
+#define VK_WARN(...)  EVK_WRITE_LOG(EvoVulkan::Tools::LogLevel::Warns, __VA_ARGS__)
+#define VK_ERROR(...) EVK_WRITE_LOG(EvoVulkan::Tools::LogLevel::Errors, __VA_ARGS__)
+#define VK_GRAPH(...) EVK_WRITE_LOG(EvoVulkan::Tools::LogLevel::Graphical, __VA_ARGS__)
+
+#define VK_ASSERT2(expr, ...) (!!(expr) || EvoVulkan::Tools::WriteAssert(SR_MAKE_ASSERT_MSG(EVK_MESSAGE(__VA_ARGS__)).ToStringView()))
 #define VK_ASSERT(expr) VK_ASSERT2(expr, "An exception has been occured.")
-#define VK_HALT(msg) VK_ASSERT2(false, msg)
-
-#define EVK_PUSH_LOG_LEVEL(level) EvoVulkan::Tools::VkFunctionsHolder::Instance().PushLogLevel(level)
-#define EVK_POP_LOG_LEVEL() EvoVulkan::Tools::VkFunctionsHolder::Instance().PopLogLevel()
-
-#define EVK_DELETE_FILE(path) EvoVulkan::Tools::VkFunctionsHolder::Instance().Delete(path)
-#define EVK_IS_EXISTS(path) EvoVulkan::Tools::VkFunctionsHolder::Instance().IsExists(path)
-#define EVK_CREATE_FOLDER(path) EvoVulkan::Tools::VkFunctionsHolder::Instance().CreateFolder(path)
-#define EVK_COPY_FILE(from, to) EvoVulkan::Tools::VkFunctionsHolder::Instance().Copy(from, to)
+#define VK_HALT(...) VK_ASSERT2(false, __VA_ARGS__)
 
 #endif //EVOVULKAN_VULKANDEBUG_H

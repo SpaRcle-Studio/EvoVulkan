@@ -3,219 +3,143 @@
 //
 
 #include <EvoVulkan/Memory/Allocator.h>
+#include <EvoVulkan/Types/Device.h>
+#include <EvoVulkan/Types/Image.h>
 
-EvoVulkan::Memory::Allocator *EvoVulkan::Memory::Allocator::Create(EvoVulkan::Types::Device *device) {
-    auto allocator = new Allocator(device);
-
-    if (!allocator->Init()) {
-        VK_ERROR("Allocator::Create() : failed to initialize allocator!");
-        delete allocator;
-        return nullptr;
+namespace EvoVulkan::Memory {
+    Allocator::~Allocator() {
+        if (m_vmaAllocator) {
+            vmaDestroyAllocator(m_vmaAllocator);
+            m_vmaAllocator = VK_NULL_HANDLE;
+        }
     }
 
-    return allocator;
-}
+    Allocator* Allocator::Create(Types::Device* pDevice) {
+        auto&& pAllocator = new Allocator(pDevice);
 
-bool EvoVulkan::Memory::Allocator::Init() {
-    VmaAllocatorCreateInfo vmaAllocationCreateInfo;
+        if (!pAllocator->Init()) {
+            VK_ERROR("Allocator::Create() : failed to initialize allocator!");
+            delete pAllocator;
+            return nullptr;
+        }
 
-    auto instance = m_device->GetInstance();
-
-    vmaAllocationCreateInfo.flags = VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT /** disable vma mutex */;
-    vmaAllocationCreateInfo.physicalDevice = *m_device;
-    vmaAllocationCreateInfo.device = *m_device;
-    vmaAllocationCreateInfo.preferredLargeHeapBlockSize = 256 * 1024 * 1024;
-    vmaAllocationCreateInfo.pAllocationCallbacks = nullptr;
-    vmaAllocationCreateInfo.pDeviceMemoryCallbacks = nullptr;
-    vmaAllocationCreateInfo.instance = *instance;
-    vmaAllocationCreateInfo.pHeapSizeLimit = nullptr;
-    vmaAllocationCreateInfo.pTypeExternalMemoryHandleTypes = nullptr;
-    vmaAllocationCreateInfo.pVulkanFunctions = nullptr;
-    vmaAllocationCreateInfo.vulkanApiVersion = instance->GetVersion();
-
-    if (auto result = vmaCreateAllocator(&vmaAllocationCreateInfo, &m_vmaAllocator); result != VK_SUCCESS) {
-        VK_ERROR("Allocator::Init() : failed to create vma allocator! "
-                 "\n\tReason: " + Tools::Convert::result_to_string(result) +
-                 "\n\tDescription: " + Tools::Convert::result_to_description(result)
-         );
-        return false;
+        return pAllocator;
     }
 
-    return true;
-}
+    bool Allocator::Init() {
+        VmaAllocatorCreateInfo createInfo = {};
+        /// VMA does not lock its mutexes: the allocator must be used from one thread
+        createInfo.flags = VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT;
+        createInfo.physicalDevice = *m_device;
+        createInfo.device = *m_device;
+        createInfo.preferredLargeHeapBlockSize = 256 * 1024 * 1024;
+        createInfo.instance = *m_device->GetInstance();
+        createInfo.vulkanApiVersion = m_device->GetInstance()->GetVersion();
 
-EvoVulkan::Types::Image EvoVulkan::Memory::Allocator::AllocImage(const VkImageCreateInfo &info, bool CPUUsage) {
-    EVK_TRACY_ZONE;
-    VmaAllocationCreateInfo allocCreateInfo = {};
-    allocCreateInfo.flags = 0;
-    allocCreateInfo.usage = CPUUsage ? VMA_MEMORY_USAGE_CPU_ONLY : VMA_MEMORY_USAGE_GPU_ONLY;
-    allocCreateInfo.requiredFlags = 0;
-    allocCreateInfo.preferredFlags = 0;
-    allocCreateInfo.memoryTypeBits = 0;
-    allocCreateInfo.pool = nullptr;
-    allocCreateInfo.pUserData = nullptr;
+        const VkResult result = vmaCreateAllocator(&createInfo, &m_vmaAllocator);
+        if (result != VK_SUCCESS) {
+            VK_ERROR("Allocator::Init() : failed to create vma allocator!\n\tReason: {}\n\tDescription: {}",
+                Tools::Convert::result_to_string(result), Tools::Convert::result_to_description(result));
+            return false;
+        }
 
-    Types::Image image = {};
-
-    image.m_allocator = m_vmaAllocator;
-
-    auto result = vmaCreateImage(m_vmaAllocator, &info, &allocCreateInfo, &image.m_image, &image.m_allocation, nullptr);
-
-    if (result != VK_SUCCESS) {
-        VK_ERROR("Allocator::AllocImage() : failed to create image! "
-                 "\n\tReason: " + Tools::Convert::result_to_string(result) +
-                 "\n\tDescription: " + Tools::Convert::result_to_description(result)
-        );
-        return EvoVulkan::Types::Image();
-    }
-
-    OnMemoryAllocated(image.m_allocation->GetSize());
-
-    return image;
-}
-
-EvoVulkan::Memory::Allocator::~Allocator() {
-    m_device = nullptr;
-
-    if (m_vmaAllocator) {
-        vmaDestroyAllocator(m_vmaAllocator);
-        m_vmaAllocator = VK_NULL_HANDLE;
-    }
-}
-
-void EvoVulkan::Memory::Allocator::FreeImage(Types::Image& image) {
-    if (image.m_allocator != m_vmaAllocator) {
-        VK_ERROR("Allocator::FreeImage() : allocators is different!");
-        return;
-    }
-
-    OnMemoryFreed(image.m_allocation->GetSize());
-
-    vmaDestroyImage(m_vmaAllocator, image.m_image, image.m_allocation);
-
-    image.m_image      = VK_NULL_HANDLE;
-    image.m_allocation = VK_NULL_HANDLE;
-    image.m_allocator  = VK_NULL_HANDLE;
-}
-
-EvoVulkan::Memory::RawMemory EvoVulkan::Memory::Allocator::AllocateMemory(VkMemoryAllocateInfo memoryAllocateInfo) {
-    EVK_TRACY_ZONE;
-    auto memory = RawMemory();
-    memory.m_size = memoryAllocateInfo.allocationSize;
-    auto result = vkAllocateMemory(*m_device, &memoryAllocateInfo, nullptr, &memory.m_memory);
-    if (result != VK_SUCCESS || memory == VK_NULL_HANDLE) {
-        VK_ERROR("Allocator::AllocateMemory : failed to allocate memory! Reason: "
-                 + Tools::Convert::result_to_description(result));
-        return RawMemory();
-    }
-    else {
-        OnMemoryAllocated(memory.m_size);
-        return memory;
-    }
-}
-
-bool EvoVulkan::Memory::Allocator::FreeMemory(EvoVulkan::Memory::RawMemory *memory) {
-    if (!memory) {
-        VK_ERROR("Allocator::FreeMemory() : memory is nullptr!");
-        return false;
-    }
-
-    if (memory->m_memory != VK_NULL_HANDLE) {
-        OnMemoryFreed(memory->m_size);
-        vkFreeMemory(*m_device, *memory, nullptr);
-        memory->m_memory = VK_NULL_HANDLE;
-        memory->m_size   = 0;
         return true;
     }
-    else {
-        VK_ERROR("Allocator::FreeMemory() : vulkan memory is nullptr!");
-        return false;
-    }
-}
 
-uint64_t EvoVulkan::Memory::Allocator::GetGPUMemoryUsage() const {
-    if (m_vmaAllocator) {
-        VmaBudget heaps[VK_MAX_MEMORY_HEAPS] = {};
-        vmaGetHeapBudgets(m_vmaAllocator, heaps);
+    Types::Image Allocator::AllocImage(const VkImageCreateInfo& info, bool cpuUsage) {
+        EVK_TRACY_ZONE;
 
-        uint64_t totalBytes = 0;
+        VmaAllocationCreateInfo allocationCreateInfo = {};
+        allocationCreateInfo.usage = cpuUsage ? VMA_MEMORY_USAGE_CPU_ONLY : VMA_MEMORY_USAGE_GPU_ONLY;
 
-        //for (const auto& heap : heaps)
-        //    totalBytes += heap.allocationBytes;
+        Types::Image image;
+        VmaAllocationInfo allocationInfo = {};
+        const VkResult result = vmaCreateImage(m_vmaAllocator, &info, &allocationCreateInfo, &image.m_image, &image.m_allocation, &allocationInfo);
+        if (result != VK_SUCCESS) {
+            VK_ERROR("Allocator::AllocImage() : failed to create image!\n\tReason: {}\n\tDescription: {}",
+                Tools::Convert::result_to_string(result), Tools::Convert::result_to_description(result));
+            return Types::Image();
+        }
 
-        return totalBytes;
-    }
+        image.m_allocator = m_vmaAllocator;
+        OnMemoryAllocated(allocationInfo.size);
 
-    return 0;
-}
-
-uint64_t EvoVulkan::Memory::Allocator::GetCPUMemoryUsage() const {
-    return 0;
-}
-
-EvoVulkan::Memory::Buffer EvoVulkan::Memory::Allocator::AllocBuffer(const VkBufferCreateInfo &info, VmaMemoryUsage usage) {
-    EVK_TRACY_ZONE;
-    return AllocBuffer(info, usage, static_cast<VmaAllocationCreateFlags>(0));
-}
-
-EvoVulkan::Memory::Buffer EvoVulkan::Memory::Allocator::AllocBuffer(const VkBufferCreateInfo &info, VmaMemoryUsage usage, VmaAllocationCreateFlags flags) {
-    EVK_TRACY_ZONE;
-    EvoVulkan::Memory::Buffer buffer = {};
-
-    VmaAllocationCreateInfo allocInfo;
-    allocInfo.flags = flags;
-    allocInfo.usage = usage;
-    allocInfo.requiredFlags = 0;
-    allocInfo.preferredFlags = 0;
-    allocInfo.memoryTypeBits = 0;
-    allocInfo.pool = nullptr;
-    allocInfo.pUserData = nullptr;
-
-    const auto result = vmaCreateBuffer(m_vmaAllocator, &info, &allocInfo, &buffer.m_buffer, &buffer.m_allocation, nullptr);
-    if (result != VK_SUCCESS) {
-        VK_ERROR("Allocator::AllocBuffer() : failed to create buffer! "
-                 "\n\tReason: " + Tools::Convert::result_to_string(result) +
-                 "\n\tDescription: " + Tools::Convert::result_to_description(result)
-        );
-        return EvoVulkan::Memory::Buffer();
+        return image;
     }
 
-    OnMemoryAllocated(buffer.m_allocation->GetSize());
+    void Allocator::FreeImage(Types::Image& image) {
+        if (image.m_allocator != m_vmaAllocator) {
+            VK_ERROR("Allocator::FreeImage() : allocators are different!");
+            return;
+        }
 
-    return buffer;
-}
+        OnMemoryFreed(GetAllocationSize(image.m_allocation));
+        vmaDestroyImage(m_vmaAllocator, image.m_image, image.m_allocation);
 
-void EvoVulkan::Memory::Allocator::FreeBuffer(EvoVulkan::Memory::Buffer &info) {
-    OnMemoryFreed(info.m_allocation->GetSize());
-    vmaDestroyBuffer(m_vmaAllocator, info.m_buffer, info.m_allocation);
-
-    info.m_buffer = VK_NULL_HANDLE;
-    info.m_allocation = VK_NULL_HANDLE;
-}
-
-void EvoVulkan::Memory::Allocator::OnMemoryAllocated(uint64_t size) {
-    ++m_allocHeapsCount;
-    m_deviceMemoryAllocSize += size;
-    EVK_TRACY_PLOT_CONFIG_MEMORY("VRAM Usage");
-    EVK_TRACY_PLOT("VRAM Usage", static_cast<int64_t>(m_deviceMemoryAllocSize));
-}
-
-void EvoVulkan::Memory::Allocator::OnMemoryFreed(uint64_t size) {
-    if (m_allocHeapsCount == 0) {
-        VK_WARN("Allocator::OnMemoryFreed() : m_allocHeapsCount is already zero!");
-        m_deviceMemoryAllocSize = 0;
-        return;
+        image.m_image = VK_NULL_HANDLE;
+        image.m_allocation = VK_NULL_HANDLE;
+        image.m_allocator = VK_NULL_HANDLE;
     }
 
-    if (size > m_deviceMemoryAllocSize) {
-        VK_WARN("Allocator::OnMemoryFreed() : size to free is greater than allocated memory size!");
-        m_deviceMemoryAllocSize = 0;
-        --m_allocHeapsCount;
-        return;
+    Buffer Allocator::AllocBuffer(const VkBufferCreateInfo& info, VmaMemoryUsage usage, VmaAllocationCreateFlags flags) {
+        EVK_TRACY_ZONE;
+
+        VmaAllocationCreateInfo allocationCreateInfo = {};
+        allocationCreateInfo.flags = flags;
+        allocationCreateInfo.usage = usage;
+
+        Buffer buffer;
+        VmaAllocationInfo allocationInfo = {};
+        const VkResult result = vmaCreateBuffer(m_vmaAllocator, &info, &allocationCreateInfo, &buffer.m_buffer, &buffer.m_allocation, &allocationInfo);
+        if (result != VK_SUCCESS) {
+            VK_ERROR("Allocator::AllocBuffer() : failed to create buffer!\n\tReason: {}\n\tDescription: {}",
+                Tools::Convert::result_to_string(result), Tools::Convert::result_to_description(result));
+            return Buffer();
+        }
+
+        OnMemoryAllocated(allocationInfo.size);
+
+        return buffer;
     }
 
-    --m_allocHeapsCount;
-    m_deviceMemoryAllocSize -= size;
-    EVK_TRACY_PLOT_CONFIG_MEMORY("VRAM Usage");
-    EVK_TRACY_PLOT("VRAM Usage", static_cast<int64_t>(m_deviceMemoryAllocSize));
+    void Allocator::FreeBuffer(Buffer& buffer) {
+        if (buffer.m_allocation == VK_NULL_HANDLE) {
+            return;
+        }
+
+        OnMemoryFreed(GetAllocationSize(buffer.m_allocation));
+        vmaDestroyBuffer(m_vmaAllocator, buffer.m_buffer, buffer.m_allocation);
+
+        buffer = Buffer();
+    }
+
+    uint64_t Allocator::GetAllocationSize(VmaAllocation allocation) const {
+        VmaAllocationInfo allocationInfo = {};
+        vmaGetAllocationInfo(m_vmaAllocator, allocation, &allocationInfo);
+        return allocationInfo.size;
+    }
+
+    void Allocator::OnMemoryAllocated(uint64_t size) {
+        ++m_allocationsCount;
+        SetAllocatedSize(m_allocatedSize + size);
+    }
+
+    void Allocator::OnMemoryFreed(uint64_t size) {
+        if (m_allocationsCount == 0 || size > m_allocatedSize) {
+            VK_WARN("Allocator::OnMemoryFreed() : more memory is freed than was allocated!");
+            m_allocationsCount = 0;
+            SetAllocatedSize(0);
+            return;
+        }
+
+        --m_allocationsCount;
+        SetAllocatedSize(m_allocatedSize - size);
+    }
+
+    void Allocator::SetAllocatedSize(uint64_t size) {
+        m_allocatedSize = size;
+        Tools::SetLoggedVideoMemory(size);
+        EVK_TRACY_PLOT_CONFIG_MEMORY("VRAM Usage");
+        EVK_TRACY_PLOT("VRAM Usage", static_cast<int64_t>(size));
+    }
 }

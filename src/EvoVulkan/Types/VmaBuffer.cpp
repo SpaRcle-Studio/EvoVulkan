@@ -2,221 +2,200 @@
 // Created by Monika on 09.02.2022.
 //
 
-#include <EvoVulkan/Memory/Allocator.h>
 #include <EvoVulkan/Types/VmaBuffer.h>
+#include <EvoVulkan/Tools/VulkanConverter.h>
+#include <EvoVulkan/Tools/VulkanInitializers.h>
 
 namespace EvoVulkan::Types {
+    VmaBuffer::VmaBuffer(Memory::Allocator* pAllocator)
+        : m_allocator(pAllocator)
+    { }
+
     VmaBuffer::~VmaBuffer() {
+        Unmap();
         m_allocator->FreeBuffer(m_buffer);
     }
 
     VmaBuffer* VmaBuffer::Create(
-            EvoVulkan::Memory::Allocator* allocator,
-            VkBufferUsageFlags bufferUsage,
-            VmaMemoryUsage memoryUsage,
-            VkDeviceSize size,
-            const void* data)
-    {
-        EVK_TRACY_ZONE;
-        auto buffer = new VmaBuffer(allocator, size);
-        buffer->m_bufferCreateInfo = Tools::Initializers::BufferCreateInfo(bufferUsage, size);
-        buffer->m_memoryUsage = memoryUsage;
-        buffer->m_buffer = allocator->AllocBuffer(buffer->m_bufferCreateInfo, memoryUsage);
+        Memory::Allocator* pAllocator,
+        VkBufferUsageFlags bufferUsage,
+        VmaMemoryUsage memoryUsage,
+        VkDeviceSize size,
+        const void* pData
+    ) {
+        return Create(pAllocator, bufferUsage, memoryUsage, size, VK_SHARING_MODE_EXCLUSIVE, 0, 0, pData);
+    }
 
-        if (data) {
-            buffer->CopyToDevice(data, 0, memoryUsage == VMA_MEMORY_USAGE_CPU_ONLY);
-        }
-
-        buffer->SetupDescriptor();
-
-        return buffer;
+    VmaBuffer* VmaBuffer::Create(Memory::Allocator* pAllocator, VkDeviceSize size, const void* pData) {
+        return Create(pAllocator, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, size, pData);
     }
 
     VmaBuffer* VmaBuffer::Create(
-            Memory::Allocator* allocator,
-            VkBufferUsageFlags bufferUsage,
-            VmaMemoryUsage memoryUsage,
-            VkDeviceSize size,
-            VkSharingMode sharingMode,
-            VkBufferCreateFlags createFlags,
-            VmaAllocationCreateFlags allocateFlags,
-            const void* data)
-    {
-        auto&& buffer = new VmaBuffer(allocator, size);
-
-        buffer->m_bufferCreateInfo = Tools::Initializers::BufferCreateInfo(bufferUsage, size);
-        buffer->m_bufferCreateInfo.sharingMode = sharingMode;
-        buffer->m_bufferCreateInfo.flags = createFlags;
-        buffer->m_memoryUsage = memoryUsage;
-        buffer->m_allocateFlags = allocateFlags;
-
-        buffer->m_buffer = allocator->AllocBuffer(buffer->m_bufferCreateInfo, memoryUsage, allocateFlags);
-        buffer->InitPersistentMapping();
-
-        if (data) {
-            buffer->CopyToDevice(data, 0, memoryUsage == VMA_MEMORY_USAGE_CPU_ONLY);
-        }
-
-        buffer->SetupDescriptor();
-
-        return buffer;
-    }
-
-    VmaBuffer* VmaBuffer::Create(EvoVulkan::Memory::Allocator* allocator, VkDeviceSize size, const void* data) {
-        EVK_TRACY_ZONE;
-        return Create(allocator, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, size, data);
-    }
-
-    EvoVulkan::Types::VmaBuffer::VmaBuffer(EvoVulkan::Memory::Allocator *allocator, VkDeviceSize size)
-        : m_allocator(allocator)
-        , m_size(size)
-    { }
-
-    void EvoVulkan::Types::VmaBuffer::CopyToDevice(const void *data, uint64_t size, bool flush) {
+        Memory::Allocator* pAllocator,
+        VkBufferUsageFlags bufferUsage,
+        VmaMemoryUsage memoryUsage,
+        VkDeviceSize size,
+        VkSharingMode sharingMode,
+        VkBufferCreateFlags createFlags,
+        VmaAllocationCreateFlags allocateFlags,
+        const void* pData
+    ) {
         EVK_TRACY_ZONE;
 
-        if (VkResult result = Map(); result != VK_SUCCESS || !m_mapped) {
-            VK_HALT("Buffer::CopyToDevice() : failed to map memory!\n\tError: " + Tools::Convert::result_to_string(result) +
-                 "\n\tDescription: " + Tools::Convert::result_to_description(result)
-            );
-            return;
+        auto&& pBuffer = new VmaBuffer(pAllocator);
+        pBuffer->m_bufferCreateInfo = Tools::Initializers::BufferCreateInfo(bufferUsage, size);
+        pBuffer->m_bufferCreateInfo.sharingMode = sharingMode;
+        pBuffer->m_bufferCreateInfo.flags = createFlags;
+        pBuffer->m_memoryUsage = memoryUsage;
+        pBuffer->m_allocateFlags = allocateFlags;
+
+        if (!pBuffer->Allocate() || (pData && !pBuffer->CopyToDevice(pData, 0, true))) {
+            VK_ERROR("VmaBuffer::Create() : failed to create buffer! Size: {}", size);
+            delete pBuffer;
+            return nullptr;
         }
 
-        if (size == 0) {
-            memcpy(m_mapped, data, m_size);
+        return pBuffer;
+    }
+
+    bool VmaBuffer::Allocate() {
+        m_buffer = m_allocator->AllocBuffer(m_bufferCreateInfo, m_memoryUsage, m_allocateFlags);
+        if (m_buffer.m_allocation == VK_NULL_HANDLE) {
+            return false;
         }
-        else {
-            if (size > m_size) {
-                VK_HALT("Buffer::CopyToDevice() : size is greater than buffer size!");
-                return;
-            }
-            memcpy(m_mapped, data, size);
+
+        if (m_allocateFlags & VMA_ALLOCATION_CREATE_MAPPED_BIT) {
+            VmaAllocationInfo allocationInfo = {};
+            vmaGetAllocationInfo(*m_allocator, m_buffer.m_allocation, &allocationInfo);
+            m_mapped = allocationInfo.pMappedData;
+            m_persistentMapped = m_mapped != nullptr;
         }
+
+        m_descriptor.offset = 0;
+        m_descriptor.buffer = m_buffer.m_buffer;
+        m_descriptor.range = m_bufferCreateInfo.size;
+
+        return true;
+    }
+
+    bool VmaBuffer::Reserve(VkDeviceSize newSize) {
+        EVK_TRACY_ZONE;
+
+        if (newSize <= GetSize()) {
+            return m_buffer.m_allocation != VK_NULL_HANDLE;
+        }
+
+        Unmap();
+        m_allocator->FreeBuffer(m_buffer);
+        m_mapped = nullptr;
+        m_persistentMapped = false;
+
+        m_bufferCreateInfo.size = newSize;
+        if (!Allocate()) {
+            VK_ERROR("VmaBuffer::Reserve() : failed to allocate memory! Size: {}", newSize);
+            m_bufferCreateInfo.size = 0;
+            return false;
+        }
+
+        return true;
+    }
+
+    bool VmaBuffer::CopyToDevice(const void* pData, uint64_t size, bool flush) {
+        EVK_TRACY_ZONE;
+
+        if (size > GetSize()) {
+            VK_HALT("VmaBuffer::CopyToDevice() : size is greater than buffer size!");
+            return false;
+        }
+
+        void* pMapped = MapData();
+        if (!pMapped) {
+            return false;
+        }
+
+        const uint64_t copySize = size == 0 ? GetSize() : size;
+        memcpy(pMapped, pData, copySize);
 
         if (flush) {
-            Flush(0, size == 0 ? m_size : size);
+            Flush(0, copySize);
         }
 
         Unmap();
+        return true;
     }
 
-    void VmaBuffer::CopyFromDevice(void* data, uint64_t size) {
-        Map();
+    bool VmaBuffer::CopyFromDevice(void* pData, uint64_t size) {
+        EVK_TRACY_ZONE;
 
-        if (size == 0) {
-            memcpy(data, m_mapped, m_size);
+        if (size > GetSize()) {
+            VK_ERROR("VmaBuffer::CopyFromDevice() : size is greater than buffer size!");
+            return false;
         }
-        else {
-            if (size > m_size) {
-                VK_ERROR("Buffer::CopyFromDevice() : size is greater than buffer size!");
-                return;
-            }
-            memcpy(data, m_mapped, size);
+
+        const void* pMapped = MapData();
+        if (!pMapped) {
+            return false;
         }
+
+        const uint64_t copySize = size == 0 ? GetSize() : size;
+        /// does nothing for coherent memory
+        vmaInvalidateAllocation(*m_allocator, m_buffer.m_allocation, 0, copySize);
+        memcpy(pData, pMapped, copySize);
 
         Unmap();
+        return true;
     }
 
-    void VmaBuffer::InitPersistentMapping() {
-        m_persistentMapped = false;
-        m_mapped = nullptr;
-
-        if (m_buffer.m_allocation == VK_NULL_HANDLE || !(m_allocateFlags & VMA_ALLOCATION_CREATE_MAPPED_BIT)) {
-            return;
-        }
-
-        VmaAllocationInfo allocationInfo = { };
-        vmaGetAllocationInfo(*m_allocator, m_buffer.m_allocation, &allocationInfo);
-
-        m_mapped = allocationInfo.pMappedData;
-        m_persistentMapped = m_mapped != nullptr;
-    }
-
-    VkResult EvoVulkan::Types::VmaBuffer::Map() {
+    VkResult VmaBuffer::Map() {
         if (m_buffer.m_allocation == VK_NULL_HANDLE) {
-            return VkResult::VK_INCOMPLETE;
+            return VK_INCOMPLETE;
         }
 
         if (m_persistentMapped) {
-            return VkResult::VK_SUCCESS;
+            return VK_SUCCESS;
         }
-		EVK_TRACY_ZONE;
+
+        EVK_TRACY_ZONE;
 
         if (m_mapped) {
-            VK_HALT("Buffer::Map() : memory is already mapped!");
-            return VkResult::VK_ERROR_MEMORY_MAP_FAILED;
+            VK_HALT("VmaBuffer::Map() : memory is already mapped!");
+            return VK_ERROR_MEMORY_MAP_FAILED;
         }
 
         return vmaMapMemory(*m_allocator, m_buffer.m_allocation, &m_mapped);
     }
 
-    void *EvoVulkan::Types::VmaBuffer::MapData() {
-        if (auto result = Map(); result == VK_SUCCESS) {
-            return m_mapped;
-        }
-        else {
-            VK_ERROR("Buffer::MapData() : failed to map memory!"
-                     "\n\tReason: " + Tools::Convert::result_to_string(result) +
-                     "\n\tDescription: " + Tools::Convert::result_to_description(result)
-            );
-
+    void* VmaBuffer::MapData() {
+        const VkResult result = Map();
+        if (result != VK_SUCCESS) {
+            VK_ERROR("VmaBuffer::MapData() : failed to map memory!\n\tReason: {}\n\tDescription: {}",
+                Tools::Convert::result_to_string(result), Tools::Convert::result_to_description(result));
             return nullptr;
         }
+        return m_mapped;
     }
 
-    void EvoVulkan::Types::VmaBuffer::Unmap() {
-        if (m_persistentMapped) {
+    void VmaBuffer::Unmap() {
+        if (m_persistentMapped || !m_mapped) {
             return;
         }
-		EVK_TRACY_ZONE;
-        if (m_mapped) {
-            vmaUnmapMemory(*m_allocator, m_buffer.m_allocation);
-            m_mapped = nullptr;
-        }
+
+        EVK_TRACY_ZONE;
+        vmaUnmapMemory(*m_allocator, m_buffer.m_allocation);
+        m_mapped = nullptr;
     }
 
-    VkResult EvoVulkan::Types::VmaBuffer::Flush() {
-        if (!m_mapped) EVK_UNLIKELY_ATTRIBUTE {
-            VK_ERROR("Buffer::Flush() : memory is not mapped!");
-            return VkResult::VK_INCOMPLETE;
-        }
-        return vmaFlushAllocation(*m_allocator, m_buffer.m_allocation, 0, m_size);
-    }
-
-    VkResult EvoVulkan::Types::VmaBuffer::Flush(uint64_t offset, uint64_t size) {
-        if (!m_mapped) EVK_UNLIKELY_ATTRIBUTE {
-            VK_ERROR("Buffer::Flush() : memory is not mapped!");
-            return VkResult::VK_INCOMPLETE;
+    VkResult VmaBuffer::Flush(uint64_t offset, uint64_t size) {
+        if (!m_mapped) SR_UNLIKELY_ATTRIBUTE {
+            VK_ERROR("VmaBuffer::Flush() : memory is not mapped!");
+            return VK_INCOMPLETE;
         }
 
-        if (size + offset > m_size) EVK_UNLIKELY_ATTRIBUTE {
-            VK_ERROR("Buffer::Flush() : size is greater than buffer size!");
-            return VkResult::VK_INCOMPLETE;
+        if (size + offset > GetSize()) SR_UNLIKELY_ATTRIBUTE {
+            VK_ERROR("VmaBuffer::Flush() : size is greater than buffer size!");
+            return VK_INCOMPLETE;
         }
 
         return vmaFlushAllocation(*m_allocator, m_buffer.m_allocation, offset, size);
-    }
-
-    void EvoVulkan::Types::VmaBuffer::SetupDescriptor(VkDeviceSize offset) {
-        m_descriptor.offset = offset;
-        m_descriptor.buffer = m_buffer.m_buffer;
-        m_descriptor.range  = m_size;
-    }
-
-    VkResult EvoVulkan::Types::VmaBuffer::Bind() {
-        return vmaBindBufferMemory(*m_allocator, m_buffer.m_allocation, m_buffer.m_buffer);
-    }
-
-    void VmaBuffer::Reserve(VkDeviceSize newSize) {
-        EVK_TRACY_ZONE;
-
-        if (newSize > m_size) {
-            m_allocator->FreeBuffer(m_buffer);
-            m_size = newSize;
-            m_bufferCreateInfo = Tools::Initializers::BufferCreateInfo(m_bufferCreateInfo.usage, m_size);
-            m_buffer = m_allocator->AllocBuffer(m_bufferCreateInfo, m_memoryUsage, m_allocateFlags);
-            InitPersistentMapping();
-            SetupDescriptor();
-        }
     }
 }
