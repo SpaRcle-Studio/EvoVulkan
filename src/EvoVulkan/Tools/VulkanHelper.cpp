@@ -121,6 +121,11 @@ namespace EvoVulkan::Tools {
         }
         VK_LOG("Tools::GetPresentMode() : available present modes: {}", presentModesLog);
 
+        /// MAILBOX does not limit the frame rate, FIFO_RELAXED presents a late frame without waiting for the vertical blank
+        if (vsync) {
+            return VK_PRESENT_MODE_FIFO_KHR;
+        }
+
         static constexpr std::array priority = {
             VK_PRESENT_MODE_IMMEDIATE_KHR,
             VK_PRESENT_MODE_MAILBOX_KHR,
@@ -128,10 +133,6 @@ namespace EvoVulkan::Tools {
         };
 
         for (auto&& presentMode : priority) {
-            /// tears the image
-            if (vsync && presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR) {
-                continue;
-            }
             if (presentModes.find(presentMode) != presentModes.end()) {
                 return presentMode;
             }
