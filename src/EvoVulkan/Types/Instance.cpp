@@ -42,7 +42,12 @@ namespace EvoVulkan::Types {
             return nullptr;
         }
 
-        constexpr uint32_t version = VK_API_VERSION_1_2;
+        /// SPIR-V 1.6 (cooperative matrix в компьют-шейдерах AMD FSR 4) допустим только с Vulkan 1.3
+        uint32_t loaderVersion = VK_API_VERSION_1_0;
+        if (vkEnumerateInstanceVersion(&loaderVersion) != VK_SUCCESS) {
+            loaderVersion = VK_API_VERSION_1_0;
+        }
+        const uint32_t version = loaderVersion >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
 
         VkApplicationInfo applicationInfo = {};
         applicationInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;

@@ -241,7 +241,8 @@ namespace EvoVulkan::Complexes {
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
             (m_features.colorShaderRead ? VK_IMAGE_USAGE_SAMPLED_BIT : 0) |
             (m_features.colorTransferSrc ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0) |
-            (m_features.colorTransferDst ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0);
+            (m_features.colorTransferDst ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0) |
+            (m_features.colorStorage ? VK_IMAGE_USAGE_STORAGE_BIT : 0);
 
         Types::ImageCreateInfo createInfo = GetImageCreateInfo(format, usage, arrayLayers);
         createInfo.sampleCount = static_cast<uint8_t>(Tools::Convert::SampleCountToInt(GetSampleCount()));

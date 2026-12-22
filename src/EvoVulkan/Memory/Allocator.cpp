@@ -34,7 +34,8 @@ namespace EvoVulkan::Memory {
         createInfo.device = *m_device;
         createInfo.preferredLargeHeapBlockSize = 256 * 1024 * 1024;
         createInfo.instance = *m_device->GetInstance();
-        createInfo.vulkanApiVersion = m_device->GetInstance()->GetVersion();
+        /// VMA собран для Vulkan 1.2 (VMA_VULKAN_VERSION в VmaUsage.h) и отвергает версию выше
+        createInfo.vulkanApiVersion = EVK_MIN(m_device->GetInstance()->GetVersion(), static_cast<uint32_t>(VK_API_VERSION_1_2));
 
         const VkResult result = vmaCreateAllocator(&createInfo, &m_vmaAllocator);
         if (result != VK_SUCCESS) {

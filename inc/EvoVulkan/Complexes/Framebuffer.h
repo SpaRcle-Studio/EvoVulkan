@@ -20,6 +20,7 @@ namespace EvoVulkan::Complexes {
         bool colorTransferDst = false;
         bool depthShaderRead = false;
         bool colorShaderRead = true;
+        bool colorStorage = false;
 
         bool operator==(const FrameBufferFeatures& other) const = default;
 

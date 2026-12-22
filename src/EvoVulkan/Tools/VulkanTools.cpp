@@ -396,20 +396,96 @@ namespace EvoVulkan::Tools {
             VK_LOG("Tools::CreateLogicalDevice() : queue family index = {}", familyIndex);
         }
 
+        /// Возможности компьют-шейдеров сторонних библиотек (AMD FSR): включаются только поддерживаемые,
+        /// создание pipeline с ними на устройстве без них — неопределённое поведение
+        const auto supportedExtensions = GetSupportedDeviceExtensions(physicalDevice);
+        SR_UTILS_NS::Vector<const char*> enabledExtensions = extensions;
+
+        VkPhysicalDeviceSubgroupSizeControlFeaturesEXT subgroupSizeControlFeatures = {};
+        subgroupSizeControlFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT;
+        VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperativeMatrixFeatures = {};
+        cooperativeMatrixFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+        VkPhysicalDeviceShaderFloat8FeaturesEXT shaderFloat8Features = {};
+        shaderFloat8Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT;
+
+        void* pOptionalFeatures = nullptr;
+        auto&& addOptionalExtension = [&](const char* pName, auto& features) {
+            if (!IsExtensionSupported(supportedExtensions, pName)) {
+                return;
+            }
+            bool isEnabled = false;
+            for (auto&& pExtension : enabledExtensions) {
+                isEnabled |= strcmp(pExtension, pName) == 0;
+            }
+            if (!isEnabled) {
+                enabledExtensions.emplace_back(pName);
+            }
+            features.pNext = pOptionalFeatures;
+            pOptionalFeatures = &features;
+        };
+        addOptionalExtension(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, subgroupSizeControlFeatures);
+        addOptionalExtension(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, cooperativeMatrixFeatures);
+        addOptionalExtension(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME, shaderFloat8Features);
+
+        VkPhysicalDeviceVulkan12Features supportedVulkan12Features = {};
+        supportedVulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+        supportedVulkan12Features.pNext = pOptionalFeatures;
+
+        VkPhysicalDeviceVulkan11Features supportedVulkan11Features = {};
+        supportedVulkan11Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+        supportedVulkan11Features.pNext = &supportedVulkan12Features;
+
+        VkPhysicalDeviceFeatures2 supportedFeatures = {};
+        supportedFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        supportedFeatures.pNext = &supportedVulkan11Features;
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &supportedFeatures);
+
+        /// Отказоустойчивый доступ к буферам стоит производительности
+        cooperativeMatrixFeatures.cooperativeMatrixRobustBufferAccess = VK_FALSE;
+
         VkPhysicalDeviceFaultFeaturesEXT deviceFaultFeatures = {};
         deviceFaultFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
+        deviceFaultFeatures.pNext = pOptionalFeatures;
         deviceFaultFeatures.deviceFault = VK_TRUE;
 
         VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicRenderingFeatures = {};
         dynamicRenderingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
-        dynamicRenderingFeatures.pNext = deviceFaultSupported ? &deviceFaultFeatures : nullptr;
+        dynamicRenderingFeatures.pNext = deviceFaultSupported ? &deviceFaultFeatures : pOptionalFeatures;
         dynamicRenderingFeatures.dynamicRendering = dynamicRendering ? VK_TRUE : VK_FALSE;
+
+        VkPhysicalDeviceVulkan11Features vulkan11Features = {};
+        vulkan11Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+        vulkan11Features.pNext = &dynamicRenderingFeatures;
+        vulkan11Features.storageBuffer16BitAccess = supportedVulkan11Features.storageBuffer16BitAccess;
+        vulkan11Features.variablePointers = supportedVulkan11Features.variablePointers;
+        vulkan11Features.variablePointersStorageBuffer = supportedVulkan11Features.variablePointersStorageBuffer;
 
         VkPhysicalDeviceVulkan12Features vulkan12Features = {};
         vulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-        vulkan12Features.pNext = &dynamicRenderingFeatures;
+        vulkan12Features.pNext = &vulkan11Features;
         vulkan12Features.shaderOutputViewportIndex = shaderViewportIndexLayerSupported ? VK_TRUE : VK_FALSE;
         vulkan12Features.shaderOutputLayer = shaderViewportIndexLayerSupported ? VK_TRUE : VK_FALSE;
+        vulkan12Features.shaderFloat16 = supportedVulkan12Features.shaderFloat16;
+        vulkan12Features.shaderInt8 = supportedVulkan12Features.shaderInt8;
+        vulkan12Features.vulkanMemoryModel = supportedVulkan12Features.vulkanMemoryModel;
+        vulkan12Features.vulkanMemoryModelDeviceScope = supportedVulkan12Features.vulkanMemoryModelDeviceScope;
+        vulkan12Features.descriptorBindingPartiallyBound = supportedVulkan12Features.descriptorBindingPartiallyBound;
+        vulkan12Features.separateDepthStencilLayouts = supportedVulkan12Features.separateDepthStencilLayouts;
+
+        VK_LOG("Tools::CreateLogicalDevice() : optional compute features:"
+            "\n\tFloat16 / Int8: {} / {}"
+            "\n\t16-bit storage buffer access: {}"
+            "\n\tVulkan memory model: {}"
+            "\n\tSubgroup size control: {}"
+            "\n\tCooperative matrix: {}"
+            "\n\tFloat8: {}",
+            vulkan12Features.shaderFloat16 == VK_TRUE, vulkan12Features.shaderInt8 == VK_TRUE,
+            vulkan11Features.storageBuffer16BitAccess == VK_TRUE,
+            vulkan12Features.vulkanMemoryModel == VK_TRUE,
+            subgroupSizeControlFeatures.subgroupSizeControl == VK_TRUE,
+            cooperativeMatrixFeatures.cooperativeMatrix == VK_TRUE,
+            shaderFloat8Features.shaderFloat8 == VK_TRUE
+        );
 
         VkPhysicalDeviceFeatures2 features2 = {};
         features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -417,7 +493,7 @@ namespace EvoVulkan::Tools {
         vkGetPhysicalDeviceFeatures(physicalDevice, &features2.features);
 
         SR_UTILS_NS::String extensionsLog;
-        for (auto&& pExtension : extensions) {
+        for (auto&& pExtension : enabledExtensions) {
             extensionsLog += "\n\t";
             extensionsLog += pExtension;
         }
@@ -428,8 +504,8 @@ namespace EvoVulkan::Tools {
         createInfo.pNext = &features2;
         createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
         createInfo.pQueueCreateInfos = queueCreateInfos.data();
-        createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
-        createInfo.ppEnabledExtensionNames = extensions.data();
+        createInfo.enabledExtensionCount = static_cast<uint32_t>(enabledExtensions.size());
+        createInfo.ppEnabledExtensionNames = enabledExtensions.data();
 
         /// device layers are forbidden since header 363: VUID-VkDeviceCreateInfo-enabledLayerCount-12384
         if (VK_HEADER_VERSION < 363) {
