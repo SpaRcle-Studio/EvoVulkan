@@ -396,8 +396,8 @@ namespace EvoVulkan::Tools {
             VK_LOG("Tools::CreateLogicalDevice() : queue family index = {}", familyIndex);
         }
 
-        /// Возможности компьют-шейдеров сторонних библиотек (AMD FSR): включаются только поддерживаемые,
-        /// создание pipeline с ними на устройстве без них — неопределённое поведение
+        /// Возможности компьют-шейдеров сторонних библиотек включаются только поддерживаемые: pipeline с ними
+        /// на устройстве без них - неопределённое поведение
         const auto supportedExtensions = GetSupportedDeviceExtensions(physicalDevice);
         SR_UTILS_NS::Vector<const char*> enabledExtensions = extensions;
 

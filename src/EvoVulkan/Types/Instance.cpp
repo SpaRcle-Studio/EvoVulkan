@@ -42,7 +42,7 @@ namespace EvoVulkan::Types {
             return nullptr;
         }
 
-        /// SPIR-V 1.6 (cooperative matrix в компьют-шейдерах AMD FSR 4) допустим только с Vulkan 1.3
+        /// Шейдеры SPIR-V 1.6 сторонних библиотек допустимы только с Vulkan 1.3
         uint32_t loaderVersion = VK_API_VERSION_1_0;
         if (vkEnumerateInstanceVersion(&loaderVersion) != VK_SUCCESS) {
             loaderVersion = VK_API_VERSION_1_0;
