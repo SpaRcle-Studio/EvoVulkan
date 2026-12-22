@@ -405,8 +405,11 @@ namespace EvoVulkan::Tools {
         subgroupSizeControlFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT;
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperativeMatrixFeatures = {};
         cooperativeMatrixFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+        /// Заголовки Vulkan не всех SDK (Android NDK) знают это расширение
+    #ifdef VK_EXT_shader_float8
         VkPhysicalDeviceShaderFloat8FeaturesEXT shaderFloat8Features = {};
         shaderFloat8Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT;
+    #endif
 
         void* pOptionalFeatures = nullptr;
         auto&& addOptionalExtension = [&](const char* pName, auto& features) {
@@ -425,7 +428,9 @@ namespace EvoVulkan::Tools {
         };
         addOptionalExtension(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, subgroupSizeControlFeatures);
         addOptionalExtension(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, cooperativeMatrixFeatures);
+    #ifdef VK_EXT_shader_float8
         addOptionalExtension(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME, shaderFloat8Features);
+    #endif
 
         VkPhysicalDeviceVulkan12Features supportedVulkan12Features = {};
         supportedVulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
@@ -472,6 +477,11 @@ namespace EvoVulkan::Tools {
         vulkan12Features.descriptorBindingPartiallyBound = supportedVulkan12Features.descriptorBindingPartiallyBound;
         vulkan12Features.separateDepthStencilLayouts = supportedVulkan12Features.separateDepthStencilLayouts;
 
+        bool isFloat8Enabled = false;
+    #ifdef VK_EXT_shader_float8
+        isFloat8Enabled = shaderFloat8Features.shaderFloat8 == VK_TRUE;
+    #endif
+
         VK_LOG("Tools::CreateLogicalDevice() : optional compute features:"
             "\n\tFloat16 / Int8: {} / {}"
             "\n\t16-bit storage buffer access: {}"
@@ -484,7 +494,7 @@ namespace EvoVulkan::Tools {
             vulkan12Features.vulkanMemoryModel == VK_TRUE,
             subgroupSizeControlFeatures.subgroupSizeControl == VK_TRUE,
             cooperativeMatrixFeatures.cooperativeMatrix == VK_TRUE,
-            shaderFloat8Features.shaderFloat8 == VK_TRUE
+            isFloat8Enabled
         );
 
         VkPhysicalDeviceFeatures2 features2 = {};
